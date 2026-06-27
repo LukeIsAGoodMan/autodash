@@ -102,6 +102,41 @@
     content: "AI commentary will appear here in Stage 2. Reserved.";
     font-style: italic; color: #aab2bd;
   }
+  /* ANALYST-BLANK: form fields rendered in place of LLM commentary.
+     `<input>` and `<textarea>` styled to look like an editable
+     extension of the existing commentary box so the visual rhythm
+     stays the same as the LLM version. */
+  .analyst-form { display: grid; gap: 8px; }
+  .analyst-form .analyst-row { display: grid; gap: 2px; }
+  .analyst-form .analyst-label {
+    font-size: 10.5px; font-weight: 700; letter-spacing: 0.4px;
+    text-transform: uppercase; color: #8a95a3;
+  }
+  .analyst-form .analyst-input,
+  .analyst-form .analyst-textarea {
+    width: 100%; box-sizing: border-box;
+    border: 1px solid var(--line); border-radius: 4px;
+    padding: 6px 10px; font-size: 13px; line-height: 1.45;
+    color: var(--ink); background: #ffffff;
+    font-family: inherit;
+  }
+  .analyst-form .analyst-input:focus,
+  .analyst-form .analyst-textarea:focus {
+    outline: none; border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(74, 123, 183, 0.18);
+  }
+  .analyst-form .analyst-input::placeholder,
+  .analyst-form .analyst-textarea::placeholder {
+    color: #aab2bd; font-style: italic;
+  }
+  .analyst-form .analyst-headline { font-weight: 600; font-size: 13.5px; }
+  .analyst-form .analyst-textarea { min-height: 80px; resize: vertical; }
+  .analyst-form .analyst-inline-row {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  }
+  .analyst-form .analyst-hint {
+    font-size: 11px; color: var(--muted); margin-top: 2px;
+  }
   .commentary .commentary-body strong {
     display: block; color: var(--ink); margin-bottom: 6px; font-size: 13.5px;
   }
@@ -264,14 +299,7 @@
 </div>
 <div class="commentary">
   <div class="commentary-label">Commentary &middot; {{ name }}</div>
-  {% set slot = pkg.commentary.get(name) %}
-  <div class="commentary-body">
-    {% if slot %}
-      <strong>{{ slot.headline }}</strong>
-      {{ mover_chips(slot) }}
-      <p>{{ slot.body }}</p>
-    {% endif %}
-  </div>
+  {{ analyst_form(name, headline_only=false) }}
 </div>
 {% endmacro %}
 
@@ -351,17 +379,89 @@
   {% endfor %}
 {% endmacro %}
 
-{# Section-level summary block — renders right after the <h2>. Empty when
-   the LLM didn't populate the slot (Stage 1 or LLM disabled). #}
+{# Section-level summary block — renders right after the <h2>. In the
+   analyst-blank branch this always renders the analyst HTML form
+   regardless of pkg.commentary content (which is always empty here). #}
 {% macro section_summary(slot_id) %}
-  {% set slot = pkg.commentary.get(slot_id) %}
-  {% if slot %}
-    <div class="section-summary">
-      <strong>{{ slot.headline }}</strong>
-      {{ mover_chips(slot) }}
-      <p>{{ slot.body }}</p>
+  <div class="section-summary">
+    {{ analyst_form(slot_id, headline_only=false) }}
+  </div>
+{% endmacro %}
+
+{# ANALYST-BLANK: form fields in place of LLM commentary. `name` is the
+   slot id (e.g. `section_a_summary` or `overall_combo`) — used as the
+   input element's `name` attribute so when the analyst opens the
+   rendered HTML in a browser, each slot is uniquely addressable.
+
+   The form is intentionally INSIDE a global `<form>` so all inputs
+   share one submission scope. We don't currently submit anywhere — the
+   analyst either prints the filled HTML, or copies the inputs into a
+   separate doc. The structure is form-ready for the day a downstream
+   export step lands. #}
+{% macro analyst_form(slot_id, headline_only=false) %}
+  <div class="analyst-form" data-slot="{{ slot_id }}">
+    <div class="analyst-row">
+      <label class="analyst-label" for="{{ slot_id }}-headline">Headline</label>
+      <input type="text"
+             class="analyst-input analyst-headline"
+             id="{{ slot_id }}-headline"
+             name="{{ slot_id }}-headline"
+             placeholder="One sentence, 6–15 words. What moved most?"
+             autocomplete="off" />
     </div>
-  {% endif %}
+
+    {% if not headline_only %}
+    <div class="analyst-row">
+      <label class="analyst-label" for="{{ slot_id }}-body">Body</label>
+      <textarea class="analyst-textarea"
+                id="{{ slot_id }}-body"
+                name="{{ slot_id }}-body"
+                placeholder="40–120 words. Cite specific numbers from the chart/table above. Demote noise explicitly."></textarea>
+    </div>
+
+    <div class="analyst-inline-row">
+      <div class="analyst-row">
+        <label class="analyst-label" for="{{ slot_id }}-movers">Material movers (focus)</label>
+        <input type="text"
+               class="analyst-input"
+               id="{{ slot_id }}-movers"
+               name="{{ slot_id }}-movers"
+               placeholder="comma-separated, ranked most → least material"
+               autocomplete="off" />
+      </div>
+      <div class="analyst-row">
+        <label class="analyst-label" for="{{ slot_id }}-noise">Noise (demote)</label>
+        <input type="text"
+               class="analyst-input"
+               id="{{ slot_id }}-noise"
+               name="{{ slot_id }}-noise"
+               placeholder="comma-separated, what looks big but is noise"
+               autocomplete="off" />
+      </div>
+    </div>
+
+    <div class="analyst-inline-row">
+      <div class="analyst-row">
+        <label class="analyst-label" for="{{ slot_id }}-paf">PAF citations</label>
+        <input type="text"
+               class="analyst-input"
+               id="{{ slot_id }}-paf"
+               name="{{ slot_id }}-paf"
+               placeholder="event_ids if you use causal language; comma-separated"
+               autocomplete="off" />
+      </div>
+      <div class="analyst-row">
+        <label class="analyst-label" for="{{ slot_id }}-possible">Possible reasons (hypotheses)</label>
+        <input type="text"
+               class="analyst-input"
+               id="{{ slot_id }}-possible"
+               name="{{ slot_id }}-possible"
+               placeholder="event_id: ±metric — short reasoning"
+               autocomplete="off" />
+      </div>
+    </div>
+    {% endif %}
+  </div>
 {% endmacro %}
 
 <div class="container">
@@ -379,8 +479,14 @@
         &middot; model <code style="background:rgba(255,255,255,0.18);padding:2px 6px;border-radius:3px;font-size:11.5px;">{{ pkg.config_snapshot.llm_model }}</code>
       {%- endif %}
     </div>
-    <span class="watermark">AI-generated draft &middot; analyst review required</span>
+    <span class="watermark" style="background:rgba(255,200,80,0.28);border-color:rgba(255,200,80,0.6);">Analyst Edition &middot; LLM commentary disabled &middot; fill in form fields below</span>
   </header>
+
+  {# ANALYST-BLANK: all commentary form inputs live inside this single
+     `<form>` so the analyst's browser treats every input as part of one
+     submission scope. No submit handler is wired yet — the use case is
+     either print-after-filling or copy-paste into a doc. #}
+  <form id="analyst-form" action="javascript:void(0);" onsubmit="return false;" autocomplete="off">
 
 {# Global audit (cross-section): top of report, above all section content. #}
   {{ global_audit_banner() }}
@@ -855,14 +961,15 @@
     </details>
   </section>
 
+  </form> {# /analyst-form — opened in the header #}
+
   <footer>
-    Rate Response Dashboard — AI Report Generator
+    Rate Response Dashboard — <strong>Analyst Edition</strong> (no LLM)
     {%- if pkg.config_snapshot.git_sha %}
       <br><span style="font-family: monospace; font-size: 11px; color: var(--muted);">
         Reproduce: <code>git checkout {{ pkg.config_snapshot.git_sha }}{% if pkg.config_snapshot.git_dirty %} ⚠️ (dirty working tree){% endif %}</code>
         &middot; target_month=<code>{{ pkg.facts.latest_month }}</code>
-        &middot; llm_model=<code>{{ pkg.config_snapshot.llm_model or "—" }}</code>
-        &middot; audit_enabled=<code>{{ pkg.config_snapshot.audit_enabled }}</code>
+        &middot; llm=<code>off</code>
       </span>
     {%- endif %}
   </footer>

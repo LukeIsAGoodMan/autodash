@@ -157,7 +157,13 @@ ai_agent:
     # When true, commentary is generated and embedded in the report.
     # When false, the LLM step is skipped entirely and chart placeholders
     # show the "Commentary will appear here in Stage 2" stub.
-    enabled: true
+    #
+    # ANALYST-BLANK BRANCH: forced false. This branch's whole purpose is
+    # to render a report with the same structure as the LLM version but
+    # every commentary slot replaced by an HTML form input the analyst
+    # types into directly. NO LLM calls happen on this branch. To get the
+    # LLM-on version back, switch to branch `agent` (or tag `llm-stable-v1`).
+    enabled: false
     # Sprint B audit pass — each section gets an independent QA reviewer
     # call after the writer (~9 extra calls). Catches bps/pp, hallucinated
     # numbers, missing caveats, unbacked causal claims.

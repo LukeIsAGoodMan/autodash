@@ -506,6 +506,60 @@ def test_calibration_trend_respects_has_xpm():
 # ============================================================================
 
 
+def test_analyst_blank_renderer_emits_form_fields_per_slot():
+    """analyst-blank: every commentary slot must render as an HTML form
+    block with headline + body + chip inputs. The output must be wrapped
+    in a `<form id="analyst-form">` so all inputs share one scope, and
+    the footer must announce 'Analyst Edition'."""
+    from src.ai_agent.facts import ReportPackage
+    facts = snapshot_builder.build(_rollup_df(), _maturity_full(), _cfg())
+    mm = mom_yoy.compute(facts)
+    mix = mix_analysis.compute(facts)
+    slice_bundle = slice_trends.compute(facts, lookback_months=15)
+    bm = big_mac.compute(facts, {"Prospect_type": "Prospecting", "rm_flag": 0,
+                                  "times_mailed_12mo_cnt": 0,
+                                  "trm10_tier_in": [1, 21], "drill_dim": "vs_band"})
+    combos = combinations.compute(_rollup_df(), _cfg())
+    mc = model_catch.compute(facts, mm)
+    model = model_compare.compute(_rollup_df(), _decile_port_df(), facts)
+    pkg = ReportPackage(
+        facts=facts, mom_yoy=mm, mix=mix, slice_trends=slice_bundle,
+        big_mac=bm, combinations=combos, model_catch=mc, model=model,
+        config_snapshot={"git_sha": "test1234abcd", "git_dirty": False,
+                          "llm_model": "gpt-4o", "audit_enabled": False,
+                          "global_audit_enabled": False,
+                          "report_title": "Rate Response Dashboard"},
+    )
+    from src.ai_agent.report.renderer import render_html
+    html = render_html(pkg)
+
+    # Single <form> wrapper around all inputs
+    assert html.count('<form id="analyst-form"') == 1
+    assert html.count('</form>') == 1
+
+    # Each section_summary slot becomes an analyst-form block
+    for sid in ("section_a_summary", "section_b_summary",
+                "section_c_summary", "section_d_summary",
+                "section_e_summary", "section_f_summary"):
+        assert f'data-slot="{sid}"' in html, f"{sid} not rendered as form"
+        assert f'name="{sid}-headline"' in html
+        assert f'name="{sid}-body"' in html
+
+    # Chart commentary slots ALSO get form fields (overall_combo, calibration, etc.)
+    assert 'data-slot="overall_combo"' in html
+    assert 'data-slot="calibration"' in html
+
+    # Watermark + footer flag the edition
+    assert "Analyst Edition" in html
+    assert "llm=<code>off</code>" in html
+
+
+@pytest.mark.skip(reason=(
+    "analyst-blank branch: template renders <textarea>/<input> form fields "
+    "in place of LLM commentary chips. This test exercises the LLM-commentary "
+    "rendering path which doesn't exist on this branch. See branch agent / "
+    "tag llm-stable-v1 for the original rendering test."
+))
 def test_renderer_produces_html_with_all_sections():
     """All 7 lettered sections must render even if some are placeholders."""
     from src.ai_agent.facts import ReportPackage
@@ -1711,6 +1765,11 @@ def test_p1_2_possible_reason_schema_roundtrip_and_strict_mode():
     assert "PossibleReason" in defs
 
 
+@pytest.mark.skip(reason=(
+    "analyst-blank branch: template no longer renders tag-possible chips — "
+    "form fields replace all LLM commentary including PossibleReason badges. "
+    "See branch agent / tag llm-stable-v1 for the LLM-on rendering."
+))
 def test_p1_2_renderer_emits_amber_possible_chip_with_alignment_border():
     """End-to-end render must produce a tag-possible chip with the right
     alignment class so the border-color encodes matches/contradicts."""
@@ -2263,6 +2322,12 @@ def test_stage3c_commentary_slot_accepts_paf_citations():
     assert parsed.paf_citations == ["PAF-2026-03-foo"]
 
 
+@pytest.mark.skip(reason=(
+    "analyst-blank branch: template does not render the LLM-emitted "
+    "paf_citation chips — analyst types PAF citations into a form input "
+    "instead. PAF appendix anchors still render. See branch agent / tag "
+    "llm-stable-v1 for the chip-linking test."
+))
 def test_stage3c_renderer_shows_citation_chip_and_footnote_anchor():
     """End-to-end render: a slot with paf_citations must produce a chip
     link, and the appendix must contain an anchor that matches."""
