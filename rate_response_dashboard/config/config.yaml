@@ -141,7 +141,16 @@ ai_agent:
   #   • Company: provider=gemini once Enterprise access is provisioned
   #   • CI / offline: provider=stub (no network, no spend)
   llm:
-    provider: stub             # stub | openai | gemini
+    provider: openai           # stub | openai | gemini
+    # gpt-4o is the proven baseline. Tried gpt-5-mini 2026-06-17 — it's a
+    # reasoning model and each structured-output call exceeded the 30s
+    # timeout → every section fell through to fallback after ~3 min of
+    # retries. Two ways to retry gpt-5-mini in the future:
+    #   (1) bump timeout_seconds below to >=180, AND
+    #   (2) accept ~15-20 min cold runs (mini still thinks per call).
+    # The deterministic post-write filters (causal rewriter, fee
+    # normalizer, scope-conflict drop, audit-text cleaner) are now the
+    # real safety net — model is just the writer.
     model: gpt-4o
     api_key_env: OPENAI_API_KEY
     timeout_seconds: 30
@@ -149,6 +158,52 @@ ai_agent:
     # When false, the LLM step is skipped entirely and chart placeholders
     # show the "Commentary will appear here in Stage 2" stub.
     enabled: true
+    # Sprint B audit pass — each section gets an independent QA reviewer
+    # call after the writer (~9 extra calls). Catches bps/pp, hallucinated
+    # numbers, missing caveats, unbacked causal claims.
+    #
+    # ROLLED BACK 2026-06-17: auditor itself hallucinated (esp. violations
+    # of its own RULE #0 — comparing decimal vs percent values incorrectly),
+    # and even with 4 rounds of deterministic post-filters the banners were
+    # majority-noise. User judgment: clean commentary with no banners beats
+    # commentary with banners that flag the wrong things.
+    #
+    # Disabling here ALSO disables the deterministic rewriters/normalizers/
+    # cleaners — they all live inside audit_commentary by construction. To
+    # restart any of it: flip back to true (LLM auditor returns + every
+    # deterministic filter wakes up; no other code change needed).
+    audit_enabled: false
+    # Tier-2 reducer — one final call over per-section audit findings.
+    # Catches cross-section number conflicts + narrative gaps.
+    # Also disabled per rollback above.
+    global_audit_enabled: false
+
+  # Stage 3 — PAF (Performance Action File) integration. When enabled,
+  # the writer can use causal language ("driven by ...") backed by a
+  # PAFEvent citation that points to a real bullet in the month's PAF.
+  # The auditor enforces: every causal phrase MUST have a citation, and
+  # every cited event_id MUST exist in the loaded PAF for that month.
+  # Report-level HTML cache. When enabled, Generate looks up a cached
+  # report by (target_month + mart state + PAF state + config + code
+  # version) and serves it instantly on hit. Force regenerate button
+  # bypasses the cache and runs the full pipeline ($0.50+ / 3-7 min).
+  # Multiple paths = redundant backup (e.g. local + company shared drive).
+  report_cache:
+    enabled: true
+    paths:
+      - "./data/report_cache"                       # local primary
+      # - "//some/company/share/Direct Mail/AI Report Cache"  # secondary backup
+
+  paf:
+    enabled: true                                       # flip false to skip Stage 3 entirely
+    # Mac dev — flat fixture directory with all sample PAFs:
+    pdf_dir: "./tests/fixtures/paf_real_samples"
+    # Company Windows production — comment out pdf_dir above and uncomment
+    # the template below. Placeholders {YYYY}/{MM}/{YY} substitute from the
+    # report's target_month, e.g. target_month=2026-05 →
+    #   \\fnbm.corp\share\...\PAF\2026\05'26\Print\
+    # pdf_path_template: "\\\\fnbm.corp\\share\\Risk\\Portfolio Growth\\Personal Folders\\Lucas Lin\\Direct Mail\\PAF\\{YYYY}\\{MM}'{YY}\\Print"
+    cache_dir: "./data/paf_cache"                       # extracted events JSON cache
 
 
   # How many of the most recent months to render charts for. The full mart

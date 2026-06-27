@@ -2,10 +2,15 @@
 data/mart/
 data/rollup_csv/
 data/logs/
+data/paf_cache/
+data/report_cache/
 tests/fixtures/
 
 # AI report artifacts — regenerated on every run, do not commit.
 reports/
+
+# Local company-environment integration scripts — not portable, not for the repo.
+Agora.py
 
 # Python
 __pycache__/

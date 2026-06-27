@@ -39,6 +39,15 @@ def tab_ai_report() -> dbc.Tab:
         html.Div([
             dbc.Button("Generate report", id="ai-generate-btn",
                        color="primary", className="me-2"),
+            # Force regenerate — bypass the report cache. Same backend
+            # as Generate but sets force=True so the LLM pipeline reruns
+            # even when the cache key already exists. Red to signal cost.
+            dbc.Button("Force regenerate", id="ai-force-btn",
+                       color="danger", outline=True, className="me-2",
+                       title=("Bypass cache and rerun the full pipeline. "
+                              "Use when you've edited prompts / config / "
+                              "PAF and want a fresh report. Costs $0.50+ "
+                              "and 3-7 min.")),
             dbc.Button("Open in new tab", id="ai-open-btn",
                        color="secondary", outline=True, disabled=True),
             html.Span(id="ai-status", className="chart-meta",

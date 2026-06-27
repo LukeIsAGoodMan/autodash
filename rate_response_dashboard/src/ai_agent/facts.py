@@ -249,13 +249,23 @@ class ComboMovement:
 @dataclass
 class TopCombinationAnalysis:
     """Section D facts. `top_gainers` and `top_losers` are mutually exclusive
-    halves of the ranked candidate list, so a combo never appears in both."""
+    halves of the ranked candidate list, so a combo never appears in both.
+
+    YoY fields (`yoy_anchor_month`, `top_gainers_yoy`, `top_losers_yoy`)
+    mirror the MoM view but anchor against latest_month minus 12. They are
+    empty when there are not enough months of history (no YoY anchor in
+    `months_in_scope`); the renderer omits the YoY block in that case.
+    """
     latest_month: str
     prior_month: str | None
     min_volume: int
     pairs_evaluated: list[str]
     top_gainers: list[ComboMovement] = field(default_factory=list)
     top_losers: list[ComboMovement] = field(default_factory=list)
+    # YoY: anchor is latest_month - 12 months (ISO YYYY-MM). None if absent.
+    yoy_anchor_month: str | None = None
+    top_gainers_yoy: list[ComboMovement] = field(default_factory=list)
+    top_losers_yoy: list[ComboMovement] = field(default_factory=list)
 
 
 # ============================================================================
@@ -329,3 +339,16 @@ class ReportPackage:
     # severity miscalibration). Rendered as a banner at the top of the
     # report. Same AuditIssue shape — flat list, no section keying.
     global_audit: list = field(default_factory=list)
+    # Stage 3: PAFEvent records extracted from the target month's PAF
+    # PDF (via paf.cache.load_or_extract). Kept loose-typed so this
+    # dataclass doesn't pull in PAF-layer Pydantic types. Empty when
+    # PAF integration is disabled or no PAF was found for the month.
+    paf_events: list = field(default_factory=list)
+    # P3.1 — deterministic action_items extracted from commentary +
+    # facts after the LLM pipeline runs. List of action_items.ActionItem
+    # objects (loose-typed for the same reason as audit_findings).
+    action_items: list = field(default_factory=list)
+    # P4.3 — three-bullet executive TL;DR. None when there's no data to
+    # summarize (empty mart, etc.); template hides the panel in that case.
+    # See `tldr.extract`.
+    tldr: object | None = None

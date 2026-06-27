@@ -25,6 +25,7 @@ def build_client(cfg: dict) -> LLMClient:
     model = os.environ.get("AI_REPORT_LLM_MODEL") or llm_cfg.get("model", "gpt-4o")
     api_key_env = llm_cfg.get("api_key_env", "OPENAI_API_KEY")
     timeout = float(llm_cfg.get("timeout_seconds", 30.0))
+    max_retries = int(llm_cfg.get("max_retries", 5))
 
     if provider == "stub":
         from .stub_client import StubLLMClient
@@ -32,7 +33,8 @@ def build_client(cfg: dict) -> LLMClient:
     if provider == "openai":
         from .openai_client import OpenAIClient
         return OpenAIClient(api_key_env=api_key_env, model=model,
-                            timeout_seconds=timeout)
+                            timeout_seconds=timeout,
+                            max_retries=max_retries)
     if provider == "gemini":
         from .gemini_client import GeminiClient
         return GeminiClient(api_key_env=api_key_env, model=model,

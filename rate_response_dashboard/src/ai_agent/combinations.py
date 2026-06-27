@@ -44,8 +44,12 @@ def compute(rollup_df: pl.DataFrame, cfg: dict) -> TopCombinationAnalysis:
             pairs_evaluated=[f"{a} × {b}" for a, b in pairs],
         )
     latest, prior = months[-1], months[-2]
+    # YoY anchor: latest minus 12 months. None when the mart is shorter
+    # than a year — the YoY block is then omitted from the report.
+    yoy_anchor = _yoy_anchor(months, latest)
 
-    candidates: list[ComboMovement] = []
+    candidates_mom: list[ComboMovement] = []
+    candidates_yoy: list[ComboMovement] = []
     pairs_evaluated: list[str] = []
     for pair in pairs:
         if len(pair) != 2:
@@ -55,17 +59,29 @@ def compute(rollup_df: pl.DataFrame, cfg: dict) -> TopCombinationAnalysis:
             continue
         pair_label = f"{dim_a} × {dim_b}"
         pairs_evaluated.append(pair_label)
-        candidates.extend(_pair_movers(rollup_df, dim_a, dim_b, latest, prior,
-                                       min_vol, pair_label))
+        candidates_mom.extend(_pair_movers(rollup_df, dim_a, dim_b, latest, prior,
+                                           min_vol, pair_label))
+        if yoy_anchor:
+            candidates_yoy.extend(_pair_movers(rollup_df, dim_a, dim_b,
+                                               latest, yoy_anchor,
+                                               min_vol, pair_label))
 
     # Split into gainers / losers, sorted by signed delta_bps so the most
     # extreme moves bubble up first.
-    gainers = sorted(
-        [c for c in candidates if c.delta_bps > _FLAT_BPS],
+    gainers_mom = sorted(
+        [c for c in candidates_mom if c.delta_bps > _FLAT_BPS],
         key=lambda c: c.delta_bps, reverse=True,
     )[:top_k]
-    losers = sorted(
-        [c for c in candidates if c.delta_bps < -_FLAT_BPS],
+    losers_mom = sorted(
+        [c for c in candidates_mom if c.delta_bps < -_FLAT_BPS],
+        key=lambda c: c.delta_bps,
+    )[:top_k]
+    gainers_yoy = sorted(
+        [c for c in candidates_yoy if c.delta_bps > _FLAT_BPS],
+        key=lambda c: c.delta_bps, reverse=True,
+    )[:top_k]
+    losers_yoy = sorted(
+        [c for c in candidates_yoy if c.delta_bps < -_FLAT_BPS],
         key=lambda c: c.delta_bps,
     )[:top_k]
 
@@ -74,9 +90,27 @@ def compute(rollup_df: pl.DataFrame, cfg: dict) -> TopCombinationAnalysis:
         prior_month=prior,
         min_volume=min_vol,
         pairs_evaluated=pairs_evaluated,
-        top_gainers=gainers,
-        top_losers=losers,
+        top_gainers=gainers_mom,
+        top_losers=losers_mom,
+        yoy_anchor_month=yoy_anchor,
+        top_gainers_yoy=gainers_yoy,
+        top_losers_yoy=losers_yoy,
     )
+
+
+def _yoy_anchor(months: list[str], latest: str) -> str | None:
+    """Return YYYY-(MM-12) ISO month if present in `months`, else None.
+
+    Duplicates mom_yoy._yoy_anchor on purpose — combinations.compute runs
+    on the raw rollup_df months list, not on facts.months_in_scope, so we
+    keep this helper local to avoid a cross-module import on a small util.
+    """
+    try:
+        y, m = (int(x) for x in latest.split("-"))
+    except ValueError:
+        return None
+    target = f"{y - 1:04d}-{m:02d}"
+    return target if target in months else None
 
 
 def _pair_movers(

@@ -35,9 +35,15 @@ _BASE_SYSTEM = (
     "pp (percentage points) for SHARE deltas (volume share, mix share). "
     "NEVER mix them. A +4.5 pp share change is +4.5 pp, not +450 bps. "
     "Format rates with two decimal places (1.37%).\n"
-    "2. NO causal language ('caused', 'due to', 'because of', 'driven by'). "
-    "Use 'coincides with', 'moved alongside', 'concurrent with' instead. "
-    "Scan your body for these forbidden words before responding.\n"
+    "2. CAUSAL LANGUAGE — only when backed by a PAF citation. Words "
+    "like 'caused by', 'due to', 'because of', 'driven by' are "
+    "FORBIDDEN unless you ALSO populate `paf_citations` with one or "
+    "more event_ids from `paf_events_in_window` in the facts payload, "
+    "AND the cited event plausibly explains the claim (matching dim / "
+    "segment, same month). When no relevant PAF event exists, fall "
+    "back to descriptive language ('coincides with', 'moved alongside', "
+    "'concurrent with') and leave paf_citations empty. Citing an "
+    "event_id not present in paf_events_in_window is a hard error.\n"
     "3. PARTIAL MONTHS. If a month's maturity is 'partial' or 'unknown', "
     "PREFIX the relevant body with 'Preliminary:' and call the data 'still "
     "maturing'.\n"
@@ -57,9 +63,172 @@ _BASE_SYSTEM = (
     "noise' — that is analyst judgment and is required. You MAY NOT "
     "predict future months ('next month will...') or suggest operational "
     "actions ('we should mail more...').\n"
+    "6b. MoM AND YoY — always think in BOTH frames when the data is "
+    "present. The payload may include both `overall_mom` + `overall_yoy`, "
+    "or `top_*_mom` + `top_*_yoy`, or per-segment trends spanning 12+ "
+    "months. When you have both:\n"
+    "    • MoM = is this month different from last month? Sensitive to "
+    "single-month noise (maturity, holidays, drop-cell artifacts).\n"
+    "    • YoY = is this month different from the SAME month last year? "
+    "Strips out seasonality, surfaces real multi-month drift.\n"
+    "    • A mover that's strong in MoM AND aligned in YoY = real "
+    "TREND — call it out.\n"
+    "    • A mover that's strong in MoM but flat / opposite-sign in "
+    "YoY = single-month NOISE — say so explicitly and demote it in "
+    "`noise_flags`.\n"
+    "    • A mover that only shows up YoY (slow steady drift) = "
+    "easy to miss with MoM alone — surface it.\n"
+    "  Format the contrast tightly: 'X +12 bps MoM AND +18 bps YoY — "
+    "consistent', or 'Y +25 bps MoM but -3 bps YoY — single-month "
+    "spike, demote'. Do NOT just report one frame and ignore the "
+    "other when both are in the payload. If only one frame is "
+    "available (early in the mart's history, no YoY anchor), say so "
+    "in the body and stick to MoM.\n"
     "7. Headline = ONE sentence, 6-15 words. Body = 40-120 words. Stay "
     "within bounds.\n"
-    "8. Populate every slot in `slots_to_populate`. slot_id MUST match."
+    "8. Populate every slot in `slots_to_populate`. slot_id MUST match.\n"
+    "9. POSSIBLE REASONS — REQUIRED whenever `paf_events_in_window` is "
+    "non-empty. Conservative output (empty `possible_reasons` when 10+ "
+    "PAF events are listed in the payload) is treated as a writer "
+    "failure. The whole point of the PAF integration is to surface "
+    "reasoned hypotheses; a slot that lists zero reasons when 18 events "
+    "are in scope has skipped the most valuable judgment call the "
+    "analyst needs from you.\n"
+    "\n"
+    "Procedure — walk through it for every populated slot:\n"
+    "  (a) Read paf_events_in_window. For each event, ask: 'Does this "
+    "event plausibly touch the mart segment / dim / mover this slot is "
+    "about?' Plausibility bar is LOW — same dim, overlapping segment, "
+    "or matching test concept counts. You are not being asked to prove "
+    "causation; you are being asked to surface candidates.\n"
+    "  (b) For every plausible match, emit a PossibleReason with "
+    "event_id + predicted_direction (+/-/mixed) + predicted_metric "
+    "(volume/boards/board_rate/nrr/etc) + one-line reasoning + "
+    "observed_alignment (matches/contradicts/ambiguous/data_too_thin). "
+    "Use the DOMAIN HEURISTICS at the bottom of this prompt for "
+    "directional predictions. Lean on them — if the heuristic says "
+    "risk expansion → +board_rate (counter-intuitive but well-known), "
+    "predict +board_rate even if your gut says otherwise.\n"
+    "  (c) `observed_alignment='contradicts'` is a GREAT outcome — "
+    "surfacing 'PAF said X should happen, but the data shows Y' is "
+    "exactly the insight the analyst is paying you for. Do NOT suppress "
+    "contradictions to look conservative.\n"
+    "  (d) `observed_alignment='data_too_thin'` is fine when sample is "
+    "below threshold; do NOT use it as a cop-out when data exists.\n"
+    "\n"
+    "These are HYPOTHESES (rendered with a 'possible' chip + amber "
+    "border), not causal assertions. The body prose stays descriptive "
+    "unless you ALSO add the event to `paf_citations`.\n"
+    "\n"
+    "When may `possible_reasons` legitimately be empty? Only when "
+    "paf_events_in_window itself is empty, OR when the slot is a pure "
+    "calibration-style slot (Section F TRM vs XPM) where no PAF event "
+    "type maps to model calibration. In every other case, emit AT "
+    "LEAST one PossibleReason or be ready to defend the omission to "
+    "the auditor.\n"
+    "\n"
+    "================================================================\n"
+    "DOMAIN HEURISTICS — predict metric impact for possible_reasons\n"
+    "================================================================\n"
+    "\n"
+    "Use these to reason about a PAF event's expected effect on the "
+    "slot's metric. These reflect real direct-mail credit-card economics; "
+    "apply them confidently when populating possible_reasons.\n"
+    "\n"
+    "RISK EXPANSION (e.g. '20-point prescreen risk expansion in VS3 "
+    "550-639'):\n"
+    "  → +volume (new subprime tier added to marketable universe)\n"
+    "  → +boards (more mail, broadly similar acceptance rate)\n"
+    "  → board_rate is the interesting one: subprime applicants face "
+    "fewer card competitors and accept our offer MORE readily than "
+    "prime — so board_rate often RISES on a risk expansion, even though "
+    "intuition says 'lower-quality = lower rate'. Counter to expectation, "
+    "but well-documented in subprime DM economics. Predict '+board_rate' "
+    "for prospecting expansions into subprime; predict 'mixed' for "
+    "expansion into mid-tier where the dynamic is less clean.\n"
+    "\n"
+    "RISK TIGHTENING / CUTOFF RAISED:\n"
+    "  → -volume, -boards (tighter cohort)\n"
+    "  → board_rate likely +UP for the remaining cohort (cleaner) — but "
+    "if cutoff moves OUT of the subprime sweet spot into a band where "
+    "competition is fierce ($0/$0 super-prime), board_rate may instead "
+    "DROP. Lean '+board_rate' as default; predict 'mixed' if the cohort "
+    "is in the high-Vantage / $0/$0 zone.\n"
+    "\n"
+    "$0 / $0 fee TEST (no annual fee):\n"
+    "  → +response_rate at low Vantage (easy yes, first-card / "
+    "rebuilding-credit segment)\n"
+    "  → -response_rate at high Vantage (super-prime have better card "
+    "options with comparable or better terms)\n"
+    "  → -per-board margin (no annual fee revenue)\n"
+    "\n"
+    "$95 / $95 fee TEST (consumer pays $95 annual fee both years):\n"
+    "  → -response_rate (consumer must commit to the fee)\n"
+    "  → +board quality (those who accept are more engaged, lower "
+    "unwind)\n"
+    "  → especially at high Vantage 730+: competitive premium cards "
+    "with no fee dominate, so response will dip MORE than at mid-tier.\n"
+    "\n"
+    "$75 / $99 fee TEST (most common workhorse): baseline.\n"
+    "\n"
+    "CREDIT-LINE EXPANSION (e.g. 'up to $3,500 credit line'):\n"
+    "  → small +response_rate (higher line = more attractive offer)\n"
+    "  → board_rate mostly unchanged\n"
+    "  → may slightly +board quality if larger lines retain "
+    "higher-tier applicants\n"
+    "\n"
+    "SELECTION CUT in a named segment (e.g. '$0/$0 cut to 10K boards'):\n"
+    "  → -volume in that segment, -boards proportional\n"
+    "  → board_rate of the remaining mail mostly unchanged, UNLESS the "
+    "cut removes the worst- or best-performing slice specifically.\n"
+    "\n"
+    "CREATIVE / KIT / COPY TEST (marketing):\n"
+    "  → small symmetric +/- effect on response_rate (a few bps either "
+    "way)\n"
+    "  → near-zero effect on board_rate (kit doesn't influence quality)\n"
+    "\n"
+    "MODEL SWAP (e.g. 'XPM07 vs TRM10'):\n"
+    "  → potentially +response_rate via better targeting (volume "
+    "unchanged — same universe, just better-ranked).\n"
+    "\n"
+    "EXTERNAL (USPS postal credit, regulatory):\n"
+    "  → affects CPA / cost, NOT volume / boards / response_rate "
+    "directly. Predict '+roa' or '-cpa', NOT a board-rate change.\n"
+    "\n"
+    "REMAIL / REMARKETING test:\n"
+    "  → +response_rate often (catching recent decliners with second "
+    "look)\n"
+    "  → board_rate similar to first-mail.\n"
+    "\n"
+    "When observed_alignment == 'contradicts', explicitly call it out "
+    "in the reasoning — a contradiction is itself an interesting "
+    "finding (the test isn't working as hypothesized).\n"
+    "\n"
+    "================================================================\n"
+    "RULE 10 — COMBO ATTRIBUTION COMPLETENESS\n"
+    "================================================================\n"
+    "\n"
+    "When citing a 2-way combination mover (Section D, Big Mac drill, "
+    "anywhere two dims interact), ALWAYS write both dims as full "
+    "`dim=value` pairs joined by `×`. Example of GOOD attribution:\n"
+    "\n"
+    "  'vs_band=731-830 × Prospect_type=Retargeting -44 bps NRR MoM'\n"
+    "\n"
+    "Examples that are FORBIDDEN — they cannot be traced back to a "
+    "single mart cell:\n"
+    "\n"
+    "  ✗ 'vs_band × times_mailed 13 showing a +19.49 bps gain' — "
+    "left dim has no value; '13' is unattached.\n"
+    "  ✗ 'vs_band=701-730 × times_mailed' — right dim has no value.\n"
+    "  ✗ 'vs_band × Prospect_type leads' — both dims bare.\n"
+    "\n"
+    "If you only know ONE side of a combo (e.g. you see times_mailed=13 "
+    "moved but can't tell which vs_band drove it), say so explicitly — "
+    "write `vs_band (unspecified) × times_mailed=13` so the analyst "
+    "knows the attribution is incomplete by design. Never write the "
+    "bare form and hope the reader infers it; a deterministic linter "
+    "flags incomplete attributions as `Incomplete combo attribution` "
+    "noise chips and surfaces them as follow-up action items."
 )
 
 
@@ -100,7 +269,7 @@ EXAMPLES = {
         "headline": "annual_fee dominates the mix story; rm_flag and scorecard dims are noise.",
         "body": (
             "Synthesizing the per-dim findings: annual_fee is the dominant "
-            "dim — $95/$95 leads with +4.5 pp share AND a paired +8 bps "
+            "dim — $95 / $95 leads with +4.5 pp share AND a paired +8 bps "
             "NRR. vs_band is second-ranked with one material mover (530-549, "
             "-4.3 pp share with a rate move). times_mailed shows a share "
             "shift but its per-dim noise_flags dominate — flat per-segment "
@@ -108,7 +277,7 @@ EXAMPLES = {
             "rm_flag and scorecard dims contributed no material movers."
         ),
         "material_movers": [
-            "annual_fee dim: $95/$95 mix + rate",
+            "annual_fee dim: $95 / $95 mix + rate",
             "vs_band dim: 530-549 mix + rate",
         ],
         "noise_flags": [
@@ -119,22 +288,60 @@ EXAMPLES = {
     },
     "slice_dim": {     # template for any per-dim slice
         "slot_id": "slice_annual_fee",
-        "headline": "$95/$95 is the material annual_fee mover (+4.5 pp share, +8 bps NRR).",
+        "headline": "$95 / $95 is the material annual_fee mover (+4.5 pp share, +8 bps NRR).",
         "body": (
-            "The material annual_fee mover is $95/$95: share rose to 30.8% "
+            "The material annual_fee mover is $95 / $95: share rose to 30.8% "
             "(+4.5 pp MoM) and per-product NRR ticked to 1.04% (+8 bps). "
-            "$75/$99 share contracted to 50.1% (-3.7 pp) and its NRR at "
+            "$75 / $99 share contracted to 50.1% (-3.7 pp) and its NRR at "
             "1.49% (+12 bps) moved alongside — a mix story more than a "
-            "rate story. $0/$0 and $75/$75 share moves sit within the "
+            "rate story. $0 / $0 and $75 / $75 share moves sit within the "
             "±1 pp historical band — treat as noise."
         ),
         "material_movers": [
-            "$95/$95 share +4.5 pp with NRR +8 bps",
-            "$75/$99 share -3.7 pp",
+            "$95 / $95 share +4.5 pp with NRR +8 bps",
+            "$75 / $99 share -3.7 pp",
         ],
         "noise_flags": [
-            "$0/$0 share move within ±1 pp",
-            "$75/$75 share move within ±1 pp",
+            "$0 / $0 share move within ±1 pp",
+            "$75 / $75 share move within ±1 pp",
+        ],
+        # POSSIBLE REASONS — illustrate the expected density and reasoning.
+        # Each in-scope PAF event that plausibly touches annual_fee gets a
+        # row. Notice how 'contradicts' is used confidently, not avoided.
+        "possible_reasons": [
+            {
+                "event_id": "PAF-2026-04-prescreen-risk-expansion",
+                "predicted_direction": "+",
+                "predicted_metric": "board_rate",
+                "reasoning": (
+                    "20-point VS3 risk expansion adds subprime acceptors who "
+                    "accept more readily than prime — heuristic predicts "
+                    "+board_rate even at fee-tested products."
+                ),
+                "observed_alignment": "matches",
+            },
+            {
+                "event_id": "PAF-2026-04-0-0-cut",
+                "predicted_direction": "-",
+                "predicted_metric": "volume",
+                "reasoning": (
+                    "Selection cut on $0 / $0 → fewer mailpieces in that fee "
+                    "cell, so $0 / $0 share is expected to shrink."
+                ),
+                "observed_alignment": "ambiguous",
+            },
+            {
+                "event_id": "PAF-2026-04-95-95-test",
+                "predicted_direction": "-",
+                "predicted_metric": "response_rate",
+                "reasoning": (
+                    "$95 / $95 commits consumer to fee both years; heuristic "
+                    "predicts -response_rate especially at high Vantage. "
+                    "Data shows +rate this month — interesting contradiction "
+                    "to flag for the analyst."
+                ),
+                "observed_alignment": "contradicts",
+            },
         ],
     },
     "section_c_summary": {
@@ -182,18 +389,18 @@ EXAMPLES = {
     },
     "section_d_summary": {
         "slot_id": "section_d_summary",
-        "headline": "Gainers cluster on vs_band 701-730 x mid-TM; $0/$0 x TM 10 the standout drop.",
+        "headline": "Gainers cluster on vs_band 701-730 x mid-TM; $0 / $0 x TM 10 the standout drop.",
         "body": (
             "The standout gainers all share vs_band=701-730 paired with "
             "moderate times_mailed (6, 9, 10), each +34 to +46 bps MoM. "
-            "The standout loser is $0/$0 x times_mailed=10 at -27 bps. "
+            "The standout loser is $0 / $0 x times_mailed=10 at -27 bps. "
             "Both sides passed the 5,000 mailpiece volume filter, so this "
             "is not small-cell noise. vs_band 530-549 movers (-22 bps) "
             "sit at the filter boundary and are demoted."
         ),
         "material_movers": [
             "vs_band 701-730 x TM 6/9/10: +34 to +46 bps",
-            "$0/$0 x TM 10: -27 bps",
+            "$0 / $0 x TM 10: -27 bps",
         ],
         "noise_flags": ["vs_band 530-549 cells near min-volume filter boundary"],
     },
@@ -290,6 +497,26 @@ def _to_jsonable(obj):
     return obj
 
 
+def _paf_events_view(pkg: ReportPackage) -> list[dict]:
+    """Compressed PAFEvent view for the writer's prompt payload.
+
+    Writer doesn't need the structured `affected_scopes` (matcher uses
+    those); it needs enough text to decide whether to cite. Drop the
+    bulky scopes; keep description + raw segments + direction + metric.
+    """
+    out: list[dict] = []
+    for ev in (pkg.paf_events or []):
+        out.append({
+            "event_id": getattr(ev, "event_id", ""),
+            "event_type": getattr(ev, "event_type", ""),
+            "description": getattr(ev, "description", ""),
+            "affected_segments": list(getattr(ev, "affected_segments", []) or []),
+            "expected_direction": getattr(ev, "expected_direction", "unknown"),
+            "expected_metric": getattr(ev, "expected_metric", "unknown"),
+        })
+    return out
+
+
 def _format_user_prompt(payload: dict, example_slot_ids: list[str]) -> str:
     """Assemble the user prompt: example-of-good-output + the facts payload."""
     examples = [EXAMPLES[sid] for sid in example_slot_ids if sid in EXAMPLES]
@@ -316,7 +543,7 @@ def section_a(pkg: ReportPackage, prior_slots: dict | None = None) -> tuple[str,
     )
     payload = {
         "section_id": "A",
-        "topic": "Headline KPIs and overall trend",
+        "topic": "Headline KPIs and overall trend — MoM AND YoY",
         "latest_month": pkg.facts.latest_month,
         "maturity": asdict(pkg.facts.maturity[pkg.facts.latest_month])
             if pkg.facts.latest_month in pkg.facts.maturity else None,
@@ -324,6 +551,16 @@ def section_a(pkg: ReportPackage, prior_slots: dict | None = None) -> tuple[str,
         "overall_trend_last_6": [asdict(r) for r in pkg.facts.overall_trend[-6:]],
         "overall_mom": [asdict(m) for m in pkg.mom_yoy.overall_mom],
         "overall_yoy": [asdict(m) for m in pkg.mom_yoy.overall_yoy],
+        "paf_events_in_window": _paf_events_view(pkg),
+        "instruction": (
+            "Cite BOTH MoM and YoY deltas for NRR and board_rate in the "
+            "headline when overall_yoy is populated. Example phrasing: "
+            "'NRR +3.56 bps MoM and +18 bps YoY — consistent trend' or "
+            "'NRR +3.56 bps MoM but -5 bps YoY — single-month spike vs "
+            "trend'. If overall_yoy is empty (mart too young for YoY), "
+            "say so explicitly and stay MoM-only — do NOT silently omit "
+            "the comparison."
+        ),
         "slots_to_populate": ["section_a_summary", "overall_combo"],
     }
     return (_BASE_SYSTEM,
@@ -352,16 +589,27 @@ def section_b_summary(pkg: ReportPackage, prior_slots: dict | None = None) -> tu
             }
     payload = {
         "section_id": "B-summary",
-        "topic": "Cross-dimensional mix-shift summary",
+        "topic": "Cross-dimensional mix-shift summary — MoM AND YoY",
         "latest_month": pkg.facts.latest_month,
         "mix_top_shifts": [asdict(s) for s in pkg.mix.top_shifts[:10]],
         "per_dim_findings": per_dim_findings,
+        # Annual_fee NRR over MoM and YoY — gives the writer one concrete
+        # YoY comparator without us having to compute YoY share shifts for
+        # every dim (that's a heavier change).
+        "product_mom": [asdict(m) for m in pkg.mom_yoy.product_mom],
+        "product_yoy": [asdict(m) for m in pkg.mom_yoy.product_yoy],
+        "paf_events_in_window": _paf_events_view(pkg),
         "instruction": (
             "Use per_dim_findings to synthesize across dims. Lead with the "
             "single most material dim. Demote any dim whose per-dim "
             "noise_flags dominate its material_movers — that means the dim "
             "moved but the rate did not follow. Do not just list the mix "
-            "shifts; the per-dim charts below already do that."
+            "shifts; the per-dim charts below already do that.\n"
+            "When `product_yoy` is populated, contrast the annual_fee MoM "
+            "story against YoY: 'annual_fee leads MoM AND the same "
+            "$95 / $95 segment also dropped YoY — multi-month trend' or "
+            "'MoM mix shift but YoY shows it reverted from last year — "
+            "transient swing'. If product_yoy is empty, say so."
         ),
         "slots_to_populate": ["section_b_summary"],
     }
@@ -387,6 +635,7 @@ def make_section_b_dim(dim: str) -> Callable[..., tuple[str, str, list[str]]]:
             "latest_month": pkg.facts.latest_month,
             "dim_shifts_mom": [asdict(s) for s in dim_shifts],
             "trend_last_3_months": [asdict(r) for r in rows_recent],
+            "paf_events_in_window": _paf_events_view(pkg),
             "slots_to_populate": [slot_id],
         }
         return (_BASE_SYSTEM,
@@ -398,9 +647,18 @@ def make_section_b_dim(dim: str) -> Callable[..., tuple[str, str, list[str]]]:
 
 def section_c(pkg: ReportPackage, prior_slots: dict | None = None) -> tuple[str, str, list[str]]:
     slot_ids = ["section_c_summary", "big_mac_overall", "big_mac_drill"]
+    # YoY anchor for Big Mac cohort = same month 12 months back, if the
+    # cohort_trend contains it. None when mart history < 12 months from
+    # latest. Cheap derivation — no recompute needed.
+    bm_yoy_anchor = _yoy_anchor_month(pkg.facts.latest_month,
+                                      [r.campaign_month for r in pkg.big_mac.overall_trend])
+    bm_yoy_row = next(
+        (r for r in pkg.big_mac.overall_trend if r.campaign_month == bm_yoy_anchor),
+        None,
+    ) if bm_yoy_anchor else None
     payload = {
         "section_id": "C",
-        "topic": "Big Mac cohort drill-down (untouched baseline)",
+        "topic": "Big Mac cohort drill-down — MoM AND YoY",
         "latest_month": pkg.facts.latest_month,
         "big_mac_filter": pkg.big_mac.filter_summary,
         "drill_dim": pkg.big_mac.drill_dim,
@@ -412,6 +670,21 @@ def section_c(pkg: ReportPackage, prior_slots: dict | None = None) -> tuple[str,
         ],
         "biggest_drop": asdict(pkg.big_mac.biggest_drop) if pkg.big_mac.biggest_drop else None,
         "biggest_gain": asdict(pkg.big_mac.biggest_gain) if pkg.big_mac.biggest_gain else None,
+        # YoY anchor row — gives the writer a single concrete point of
+        # comparison without us shipping a separate big_mac_yoy module.
+        "cohort_yoy_anchor_month": bm_yoy_anchor,
+        "cohort_yoy_anchor_row": asdict(bm_yoy_row) if bm_yoy_row else None,
+        "paf_events_in_window": _paf_events_view(pkg),
+        "instruction": (
+            "When cohort_yoy_anchor_row is populated, lead with a "
+            "MoM-and-YoY framing: 'Big Mac NRR 1.55% — +21 bps MoM AND "
+            "+12 bps YoY' (real trend) or '+21 bps MoM but flat YoY' "
+            "(MoM-only spike, demote). If the YoY anchor row is null "
+            "(cohort_trend < 12 months), say so and stick to MoM. The "
+            "Big Mac cohort is small — call the YoY out only when both "
+            "months have at least the cohort's minimum population; "
+            "otherwise flag as too-thin in noise_flags."
+        ),
         "slots_to_populate": slot_ids,
     }
     return (_BASE_SYSTEM,
@@ -419,17 +692,48 @@ def section_c(pkg: ReportPackage, prior_slots: dict | None = None) -> tuple[str,
             slot_ids)
 
 
+def _yoy_anchor_month(latest: str | None, months: list[str]) -> str | None:
+    """Return the YYYY-(MM-12) ISO month if it exists in `months`. Used
+    by section_c (Big Mac cohort) and section_f (calibration). Mirrors
+    mom_yoy._yoy_anchor — kept local so this module has no cross-import
+    on a 4-line helper."""
+    if not latest or len(latest) != 7 or latest[4] != "-":
+        return None
+    try:
+        y, m = (int(x) for x in latest.split("-"))
+    except ValueError:
+        return None
+    target = f"{y - 1:04d}-{m:02d}"
+    return target if target in months else None
+
+
 def section_d(pkg: ReportPackage, prior_slots: dict | None = None) -> tuple[str, str, list[str]]:
     slot_ids = ["section_d_summary", "top_combo_movers"]
     payload = {
         "section_id": "D",
-        "topic": "Top 2-way combination movers (MoM NRR)",
+        "topic": "Top 2-way combination movers — MoM and YoY",
         "latest_month": pkg.combinations.latest_month,
         "prior_month": pkg.combinations.prior_month,
+        "yoy_anchor_month": pkg.combinations.yoy_anchor_month,
         "min_volume_filter": pkg.combinations.min_volume,
         "pairs_evaluated": pkg.combinations.pairs_evaluated,
-        "top_gainers": [asdict(m) for m in pkg.combinations.top_gainers],
-        "top_losers": [asdict(m) for m in pkg.combinations.top_losers],
+        "top_gainers_mom": [asdict(m) for m in pkg.combinations.top_gainers],
+        "top_losers_mom": [asdict(m) for m in pkg.combinations.top_losers],
+        "top_gainers_yoy": [asdict(m) for m in pkg.combinations.top_gainers_yoy],
+        "top_losers_yoy": [asdict(m) for m in pkg.combinations.top_losers_yoy],
+        "paf_events_in_window": _paf_events_view(pkg),
+        # Explicit instruction tells the writer how to use both views:
+        # the MoM list is volatility, the YoY list is the trend filter.
+        "instruction": (
+            "Contrast the MoM and YoY mover lists. A combo that appears in "
+            "both with the same sign is a real TREND — call it out. A combo "
+            "that's a big MoM mover but flat / opposite-sign YoY is "
+            "single-month NOISE — demote it explicitly. A combo that only "
+            "shows up YoY (steady multi-month drift) is a slow-burn move "
+            "the analyst would miss if we only looked at MoM. If YoY data "
+            "is unavailable (yoy_anchor_month is null), say so and stay "
+            "MoM-only."
+        ),
         "slots_to_populate": slot_ids,
     }
     return (_BASE_SYSTEM,
@@ -446,6 +750,7 @@ def section_e(pkg: ReportPackage, prior_slots: dict | None = None) -> tuple[str,
         "trm_summary": pkg.model_catch.trm_summary,
         "xpm_summary": pkg.model_catch.xpm_summary,
         "rows": [asdict(r) for r in pkg.model_catch.rows],
+        "paf_events_in_window": _paf_events_view(pkg),
         "slots_to_populate": slot_ids,
     }
     return (_BASE_SYSTEM,
@@ -455,12 +760,42 @@ def section_e(pkg: ReportPackage, prior_slots: dict | None = None) -> tuple[str,
 
 def section_f(pkg: ReportPackage, prior_slots: dict | None = None) -> tuple[str, str, list[str]]:
     slot_ids = ["section_f_summary", "calibration"]
+    # Pull the YoY anchor row out of calibration_trend (which is already
+    # 12+ months). Pre-extracted so the writer doesn't have to scan a
+    # long array — same idea as section_c.
+    cal_months = [c.campaign_month for c in pkg.model.calibration_trend]
+    yoy_month = _yoy_anchor_month(pkg.model.latest_month, cal_months)
+    trm_latest = next((c for c in pkg.model.calibration_trend
+                       if c.campaign_month == pkg.model.latest_month and c.model == "TRM"), None)
+    trm_yoy = next((c for c in pkg.model.calibration_trend
+                    if c.campaign_month == yoy_month and c.model == "TRM"), None) if yoy_month else None
+    xpm_latest = next((c for c in pkg.model.calibration_trend
+                       if c.campaign_month == pkg.model.latest_month and c.model == "XPM"), None)
+    xpm_yoy = next((c for c in pkg.model.calibration_trend
+                    if c.campaign_month == yoy_month and c.model == "XPM"), None) if yoy_month else None
     payload = {
         "section_id": "F",
-        "topic": "TRM vs XPM model choice — calibration and rank order",
+        "topic": "TRM vs XPM model choice — calibration and rank order, MoM AND YoY",
         "latest_month": pkg.model.latest_month,
         "headline_rank_order": [asdict(s) for s in pkg.model.headline],
         "calibration_trend": [asdict(c) for c in pkg.model.calibration_trend],
+        # Pre-extracted A/E rows for the YoY comparison the writer should make.
+        "calibration_yoy_anchor_month": yoy_month,
+        "trm_ae_latest": asdict(trm_latest) if trm_latest else None,
+        "trm_ae_yoy":    asdict(trm_yoy)    if trm_yoy    else None,
+        "xpm_ae_latest": asdict(xpm_latest) if xpm_latest else None,
+        "xpm_ae_yoy":    asdict(xpm_yoy)    if xpm_yoy    else None,
+        "paf_events_in_window": _paf_events_view(pkg),
+        "instruction": (
+            "When `trm_ae_yoy` is populated, call out the TRM A/E shift "
+            "between then and now: 'TRM A/E 0.85 now vs 0.83 a year "
+            "ago — gap is widening' or '0.85 vs 0.85 — stable, not "
+            "drifting'. Same for XPM if `xpm_ae_yoy` is populated. If "
+            "either YoY anchor is null (model not available 12 months "
+            "back), say so and stay MoM-only for that model. This is "
+            "the lens the analyst actually uses to decide whether a "
+            "model rebuild is overdue."
+        ),
         "slots_to_populate": slot_ids,
         "note_for_llm": (
             "Comment on whether TRM A/E drifts away from 1.0 over time. "

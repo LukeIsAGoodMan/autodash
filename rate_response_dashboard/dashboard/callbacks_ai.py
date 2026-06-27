@@ -10,6 +10,10 @@ from pathlib import Path
 from dash import Input, Output, State, html, no_update
 
 from src.ai_agent.orchestrator import build_report_package
+from src.ai_agent.report.cache import (
+    cache_key_breakdown, compute_cache_key,
+    save_cached_html, try_load_cached_html,
+)
 from src.ai_agent.report.renderer import render_html
 from src.ai_agent.snapshot_builder import load_maturity
 
@@ -118,18 +122,28 @@ def register_ai_callbacks(app, cfg: dict) -> None:
     # this gives textual feedback alongside it.
     app.clientside_callback(
         """
-        function(n_clicks) {
-            if (!n_clicks) {
+        function(n_gen, n_force) {
+            const ctx = window.dash_clientside.callback_context;
+            const fired = ctx && ctx.triggered && ctx.triggered.length
+                ? ctx.triggered[0].prop_id.split('.')[0] : null;
+            if (!fired) {
                 return [window.dash_clientside.no_update,
+                        window.dash_clientside.no_update,
                         window.dash_clientside.no_update];
             }
-            return ['Generating report — this may take 20-40s with LLM enabled…',
-                    true];
+            const force = fired === 'ai-force-btn';
+            const msg = force
+              ? 'FORCE rerun — bypassing cache, this will take 3-7 minutes…'
+              : 'Generating report — checking cache, may take 3-7 min if miss…';
+            // Disable both buttons during run to prevent double-clicks.
+            return [msg, true, true];
         }
         """,
         Output("ai-status", "children", allow_duplicate=True),
         Output("ai-generate-btn", "disabled", allow_duplicate=True),
+        Output("ai-force-btn", "disabled", allow_duplicate=True),
         Input("ai-generate-btn", "n_clicks"),
+        Input("ai-force-btn", "n_clicks"),
         prevent_initial_call=True,
     )
 
@@ -139,28 +153,75 @@ def register_ai_callbacks(app, cfg: dict) -> None:
         Output("ai-last-report-path", "data"),
         Output("ai-open-btn", "disabled"),
         Output("ai-generate-btn", "disabled"),
+        Output("ai-force-btn", "disabled"),
         Input("ai-generate-btn", "n_clicks"),
+        Input("ai-force-btn", "n_clicks"),
         State("ai-last-report-path", "data"),
         State("ai-month-select", "value"),
         prevent_initial_call=True,
     )
-    def _generate(n_clicks, _prev_path, target_month):
-        if not n_clicks:
-            return no_update, no_update, no_update, no_update, no_update
+    def _generate(_n_gen, _n_force, _prev_path, target_month):
+        # Dash 2.x dash.callback_context: which input fired this call?
+        from dash import callback_context
+        triggered = callback_context.triggered_id if callback_context.triggered else None
+        force = (triggered == "ai-force-btn")
+
         try:
             t0 = datetime.now()
+            # Cache lookup — skip the entire pipeline when key hits and
+            # we're not in force mode. Saves 3-7 minutes and $0.50+.
+            cache_key = compute_cache_key(cfg, target_month)
+            if not force:
+                hit = try_load_cached_html(cfg, cache_key)
+                if hit is not None:
+                    rendered, src_path = hit
+                    status = (f"Cache HIT for {target_month or 'latest'} "
+                              f"(key={cache_key}) — served instantly from "
+                              f"{src_path}. Click Force regenerate to rerun.")
+                    return rendered, status, str(src_path), False, False, False
+                # Cache miss — explain which input invalidated the key so
+                # the user knows why this isn't instant. Most common case
+                # after a git pull is code_version changed.
+                breakdown = cache_key_breakdown(cfg, target_month)
+                log.info("Cache MISS key=%s breakdown=%s", cache_key,
+                         {k: (v if k != "cfg_subset" else "...")
+                          for k, v in breakdown.items()})
+                log.info("Cache MISS — running full pipeline (3-7 min "
+                         "expected; Force regenerate not needed)")
+
+            # Cache miss (or force): run the full pipeline.
             pkg = build_report_package(cfg, target_month=target_month)
             rendered = render_html(pkg)
+
+            # Save the rendered HTML to the cache (every configured path).
+            written = save_cached_html(
+                cfg, cache_key, rendered,
+                manifest={
+                    "target_month": target_month,
+                    "facts_latest_month": pkg.facts.latest_month,
+                    "force": force,
+                    "elapsed_sec": (datetime.now() - t0).total_seconds(),
+                    "paf_events_count": len(pkg.paf_events or []),
+                    "commentary_slots": len(pkg.commentary or {}),
+                },
+            )
+            primary_path = written[0] / f"{cache_key}.html" if written else None
+
+            # Also keep the legacy timestamped per-run copy under reports/
+            # — handy for archive / quick diffing between runs.
             out_dir = REPORTS_DIR / t0.strftime("%Y%m%dT%H%M%S")
             out_dir.mkdir(parents=True, exist_ok=True)
-            out_path = out_dir / "report.html"
-            out_path.write_text(rendered, encoding="utf-8")
+            ts_path = out_dir / "report.html"
+            ts_path.write_text(rendered, encoding="utf-8")
+
             dt = (datetime.now() - t0).total_seconds()
             latest = pkg.facts.latest_month or "n/a"
-            status = (f"Generated for {latest} in {dt:.1f}s. "
-                      f"Saved to {out_path}.")
-            # Re-enable Generate (last position); enable Open in new tab.
-            return rendered, status, str(out_path), False, False
+            mode = "FORCE rerun" if force else "fresh generate"
+            status = (f"{mode} for {latest} in {dt:.1f}s. "
+                      f"Cached to {primary_path or '(write failed)'}; "
+                      f"timestamp copy at {ts_path}.")
+            return rendered, status, str(ts_path), False, False, False
+
         except Exception as e:  # surface, don't swallow
             log.exception("AI report generation failed")
             err_html = (
@@ -169,4 +230,4 @@ def register_ai_callbacks(app, cfg: dict) -> None:
                 f"<pre style='background:#fbeceb;padding:12px;border-radius:4px'>{e}</pre>"
                 "</div>"
             )
-            return err_html, f"Failed: {e}", None, True, False
+            return err_html, f"Failed: {e}", None, True, False, False

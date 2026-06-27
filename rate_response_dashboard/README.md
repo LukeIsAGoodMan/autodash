@@ -115,7 +115,7 @@ user at a time.
 | **Rank Order** (P4) | KS / AUC / Gini / Top decile lift + 4 business KPIs; cumulative capture curve with 45° reference; response rate by decile bar; KS-over-time trend; decile detail table with **per-decile KS** + **Misrank** ⚠ flag. Scorecard filter routes: All → portfolio mart (20 deciles); 1–4 → scorecard mart (10 deciles per scorecard) |
 | **Data Quality** | Per-partition table: row count, sums, `has_xpm`, `sas_run_date`, **`maturity_status`** |
 | **Export** | CSV / Excel download of the currently filtered + aggregated mart |
-| **AI Report** | One-click monthly narrative report (HTML). **Month picker** lets the analyst back-date the report to any month in the mart (defaults to latest); a colored chip beside the dropdown flags `partial` / `unknown` maturity *before* the LLM spend. Six analytical sections (Headline KPIs → Population mix → Big Mac cohort → Top combinations → Model catch → TRM vs XPM). Optional LLM commentary with `material_movers` (green Focus chips) + `noise_flags` (gray Noise chips). Loading overlay while generating; per-slot fallback explains why if the LLM step fails. |
+| **AI Report** | One-click monthly narrative report (HTML). **Month picker** lets the analyst back-date the report to any month in the mart (defaults to latest); a colored chip beside the dropdown flags `partial` / `unknown` maturity *before* the LLM spend. Six analytical sections (Headline KPIs → Population mix → Big Mac cohort → Top combinations → Model catch → TRM vs XPM). Optional LLM commentary with `material_movers` (green Focus chips) + `noise_flags` (gray Noise chips). Loading overlay while generating; per-slot fallback explains why if the LLM step fails. **Report-level HTML cache**: same (month + mart + PAF + config + code) → served instantly from `data/report_cache/`; **Force regenerate** button (red) bypasses cache and reruns the full LLM pipeline. |
 
 ### Filters (consistent across Pivot / Model / Export)
 
@@ -187,9 +187,16 @@ Each commentary slot the LLM populates carries:
 - `body` — 40–120 words, no causal language unless backed by a PAF event (Stage 3)
 - `material_movers` — the analyst's focus list (rendered as green chips)
 - `noise_flags` — movers to demote (rendered as gray chips)
+- `paf_citations` — PAFEvent ids that justify causal language in the body (rendered as purple chips, link to appendix)
+- `possible_reasons` — INFERENCE layer: for each plausibly-relevant in-scope PAF event, the writer predicts a directional impact (`+board_rate`, `-volume`, etc.) on a specific metric, with a one-line domain reasoning + an observed-alignment glyph (`matches` / `contradicts` / `ambiguous` / `data_too_thin`). Rendered as amber chips with a colored left border encoding alignment. Marked **"Possible"** in the report — these are reasoned hypotheses, not causal assertions, so the writer can be insightful without overclaiming.
 
 The LLM is forced to commit to a materiality call rather than just
-restating the chart.
+restating the chart. Domain heuristics in `_BASE_SYSTEM` teach it how
+to predict metric impact from event types (risk expansion → +volume +
+maybe +board_rate; $0/$0 test → +acceptance at low Vantage but -response
+at high Vantage; raising cutoff → -volume +board_rate; creative test →
+symmetric small response_rate shifts; external/postal → CPA-only;
+etc.).
 
 ### Configuration
 
@@ -205,6 +212,21 @@ ai_agent:
     enabled: false          # flip to true when ready; defaults off
     audit_enabled: true     # Sprint B per-section audit; false to save spend
     global_audit_enabled: true  # tier-2 cross-section auditor (1 extra call)
+  report_cache:             # Report-level HTML cache
+    enabled: true
+    paths:                  # First entry is primary; additional entries are redundant backups
+      - "./data/report_cache"
+      # - "//company-share/Direct Mail/AI Report Cache"   # uncomment on Windows
+
+  paf:                      # Stage 3 PAF integration (optional)
+    enabled: false          # flip to true to unlock causal commentary
+    # Mac dev / fixtures — flat directory of PDFs:
+    pdf_dir: "./tests/fixtures/paf_real_samples"
+    # Windows production — per-month folder structure on the company share.
+    # When pdf_path_template is set, it wins over pdf_dir. Placeholders
+    # {YYYY}, {MM}, {YY} are substituted from the target month.
+    # pdf_path_template: "\\\\fnbm.corp\\share\\Risk\\Portfolio Growth\\Personal Folders\\Lucas Lin\\Direct Mail\\PAF\\{YYYY}\\{MM}'{YY}\\Print"
+    cache_dir: "./data/paf_cache"                 # extraction cache
   chart_lookback_months: 15
   slice_dims: [annual_fee, vs_band, scorecard, Prospect_type, rm_flag, times_mailed_12mo_cnt]
   big_mac:
@@ -245,6 +267,77 @@ wrong, the affected commentary slot is filled with a fallback whose
 
 A gray "Noise" chip with the reason also appears under the fallback
 headline so the reader spots dead commentary at a glance.
+
+### PAF integration (Stage 3a landed)
+
+The Performance Action File (monthly DM campaign approval PDF) is the
+analyst's source of truth for *why* the mail strategy changed. Stage 3
+turns each PAF into structured `PAFEvent` records so the commentary
+writer can eventually cite them as causal evidence.
+
+```python
+from pathlib import Path
+from src.ai_agent.paf.cache import load_or_extract
+from src.ai_agent.llm.openai_client import OpenAIClient
+
+client = OpenAIClient(api_key_env="OPENAI_API_KEY", model="gpt-4o", timeout_seconds=120)
+events = load_or_extract(
+    Path("tests/fixtures/paf_real_samples/03'26 DM P&L Forecast Official.pdf"),
+    month="2026-03", client=client, cache_dir=Path("./data/paf_cache"),
+)
+for ev in events:
+    print(ev.event_id, ev.event_type, ev.description[:80])
+```
+
+Cache lives in `./data/paf_cache/<filename>.<hash>.json` and is keyed by
+PDF content hash, so re-running with the same PDF costs $0. Edit the
+PDF (hash changes) → next call re-extracts.
+
+#### PAF source: Mac dev vs Windows production
+
+The orchestrator finds the right PDF for a target month in one of two
+modes, configured under `ai_agent.paf`:
+
+| Mode | When | Config knob |
+|---|---|---|
+| **Flat directory** (Mac dev) | All PAFs live in a single folder, named `MM'YY DM P&L Forecast Official.pdf`. Used by `tests/fixtures/paf_real_samples/`. | `pdf_dir: "./tests/fixtures/paf_real_samples"` |
+| **Organized share** (Windows prod) | Each month has its own leaf folder. The canonical path is the company UNC share: `\\fnbm.corp\share\Risk\Portfolio Growth\Personal Folders\Lucas Lin\Direct Mail\PAF\{YYYY}\{MM}'{YY}\Print\`. | `pdf_path_template: "\\\\fnbm.corp\\share\\...\\PAF\\{YYYY}\\{MM}'{YY}\\Print"` |
+
+`pdf_path_template` placeholders (`{YYYY}`, `{MM}`, `{YY}`) are
+substituted from the target month — for `target_month="2026-05"` the
+resolved leaf is `…\PAF\2026\05'26\Print`. When both knobs are set,
+`pdf_path_template` wins. The organized-mode fallback also handles a
+PDF that an analyst renamed inside the leaf folder — if exactly one
+PDF lives there, it's taken even when the filename prefix doesn't
+match `MM'YY` (logged as a warning).
+
+Stage 3 (PAF integration) is feature-complete. See **Implementation
+roadmap** for what comes next.
+
+#### Extractor philosophy: PAF is upstream truth, mart is downstream view
+
+The extractor **never coerces PAF wording to mart vocabulary**. If a PAF
+says `Experian Prospecting VS3 660-730`, the resulting `PAFEvent` gets
+`vs_band='660-730'` verbatim — even though the mart's SAS rollup buckets
+into `640-700`/`701-730`. This is intentional:
+
+- The PAF reflects the **current business state**, including cutoffs
+  the SAS team hasn't yet bucketed into the mart.
+- The mart's `vs_band` whitelist is a *downstream bucketing choice*,
+  not ground truth. Coercing `'660-730'` → `['640-700','701-730']`
+  would falsely match all 640-659 movers to the event and silently
+  hide the fact that business introduced a new cutoff.
+- The Stage 3b matcher does a **range-aware join** instead of string
+  equality, so the verbatim PAF value can be intersected with mart
+  buckets at attribution time.
+- A planned **out-of-vocab linter** surfaces PAF values not in the
+  current mart — that's a signal to the SAS team that rollup is
+  behind business.
+
+This separation of concerns means: business adds a new `vs_band` (e.g.
+`'831-900'`) or new annual_fee tier (e.g. `'$39/$39'`) → PAF mentions
+it → extractor passes it through → matcher flags it → analyst opens
+ticket to update rollup. **Zero code change in the extractor**.
 
 ### Provider status
 
@@ -472,14 +565,47 @@ pytest tests/
     (above all section banners). Capped at 6 findings to protect the
     analyst's attention budget. Disable independently via
     `ai_agent.llm.global_audit_enabled: false`.
-- ⬜ **Stage 3 — PAF integration** *(2–3 weeks)*
-  - LLM-based PDF extraction agent reads the analyst-maintained PAF
-    documents and emits structured `PAFEvent` records (event type, affected
-    dim, effective date range, expected direction)
-  - Time-window + dim join against `ReportPackage` movers
-  - Prompt upgrade: when a mover matches a PAFEvent, **unlock** causal
-    language ("X coincides with the credit policy change on 2026-04
-    affecting this segment") and require a citation to the PAFEvent id
+- 🔄 **Stage 3 — PAF integration** *(2-3 weeks total; Stage 3a landed)*
+  - ✅ **Stage 3a — Reader + Extractor + Cache.** New module
+    `src/ai_agent/paf/` with `reader.py` (pypdf, pure-Python; no system
+    deps), `schemas.py` (`PAFEvent`, `PAFExtractionResult`),
+    `extractor.py` (LLM call with focused system prompt that ignores the
+    routine segment table and only extracts narrative items — tests,
+    rollouts, selection changes, creative tests, policy changes,
+    external factors), `cache.py` (one JSON file per (PDF stem, content
+    hash) under `data/paf_cache/`; same PDF on next run is free).
+    Filename parser maps `"03'26 DM P&L Forecast Official.pdf"` →
+    `"2026-03"`. 9 unit tests including hash-based cache invalidation
+    and event_id normalization.
+  - ✅ **Stage 3b — Matcher.** `src/ai_agent/paf/matcher.py` with
+    `match_movers(events, mover)` and `lint_vocab_drift(events,
+    mart_vocab)`. Range-aware vs_band overlap (`'660-730'` ∩
+    `'640-700'` → True) handles PAF-vs-mart vocabulary drift without
+    coercion; OR across scopes, AND across dim_filters within a
+    scope; external events (no scopes) match every mover. 8 unit tests
+    covering range parsing, overlap, AND/OR semantics, and OOV linting.
+  - ✅ **Stage 3c — Prompt integration.** `CommentarySlot` schema
+    grew a `paf_citations: list[str]` field. `_BASE_SYSTEM` rule #2
+    relaxed: causal language (`caused by`, `due to`, `driven by`) is
+    allowed ONLY when the writer also populates `paf_citations` with
+    event_ids drawn from `paf_events_in_window` in the prompt payload.
+    All 7 section builders thread the compressed event view into their
+    facts payload. orchestrator wires `_load_paf_events(paf_cfg, month,
+    client)` between `build_client()` and `write_commentary()` so the
+    writer sees events for `target_month` before its first call.
+    Renderer shows citations as purple chips that anchor-link to a new
+    "PAF events" table in the appendix.
+  - ✅ **Stage 3d — Auditor PAF rules.** Two-layer enforcement on
+    the writer's PAF discipline: (1) `_lint_paf_citations()` is a
+    deterministic regex pass that catches the two hard violations —
+    causal phrase with empty `paf_citations`, or `paf_citations` that
+    references an event_id NOT in `pkg.paf_events`. Runs BEFORE the
+    LLM auditor inside `audit_commentary`, so structural breaches
+    always surface even if the LLM call is unavailable. (2)
+    `_AUDIT_SYSTEM` rule #4 updated to PAF-aware language; new rule
+    #7 covers semantic relevance — a structurally-valid citation that
+    doesn't plausibly explain its claim gets a `warning` from the LLM
+    auditor.
 - ⬜ **Stage 4 — Polish for monthly cadence** *(after PAF lands)*
   - Decile-drift / segment-migration view from the so-far-unused
     `decile_sc` mart

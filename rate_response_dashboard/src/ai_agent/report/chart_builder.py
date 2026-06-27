@@ -18,9 +18,21 @@ from __future__ import annotations
 
 import base64
 import logging
+import threading
 from typing import Iterable, Sequence
 
 import plotly.graph_objects as go
+
+
+# Per-chart render timeout in seconds. Kaleido + Chromium occasionally
+# deadlocks on a tab (we saw a 16-minute hang on chart 11 of 12 on
+# 2026-06-17 21:06), and `fig.to_image()` itself does not honor a
+# timeout argument. The render runs on a daemon thread; if it doesn't
+# finish in this window we abandon it and return None so the rest of
+# the pipeline keeps moving. Empirically a healthy chart renders in
+# ~2s, so 30s is a comfortable safety margin without hiding real slow
+# regressions.
+_CHART_RENDER_TIMEOUT = 30
 
 # Register omni_light as the Plotly default. Side-effect import.
 from dashboard import plotly_template  # noqa: F401
@@ -46,14 +58,67 @@ LINE_COLOR = "#b3434a"   # rate-overlay color, matches pivot view "BAD" tone
 MUTED = "#6b7d92"
 
 
-def fig_to_base64(fig: go.Figure, width: int = 960, height: int = 380) -> str | None:
-    """Render to PNG. Never raises — a chart failure must not break the report."""
-    try:
-        png_bytes = fig.to_image(format="png", width=width, height=height, scale=2)
-        return base64.b64encode(png_bytes).decode("ascii")
-    except Exception as e:
-        log.warning("chart render failed: %s", e)
+def _plotly_safe(text) -> str:
+    """Escape `$` so Plotly + Kaleido don't treat `$X / $Y` as a MathJax
+    formula. The annual_fee values (`$0 / $0`, `$95 / $95`) trigger
+    MathJax inline-math mode and the chart ends up rendering only the
+    fragment between the dollars ('0/' instead of '$0 / $0').
+
+    Tried three escapes side-by-side via kaleido:
+      • `\\$`  → backslash renders literally ('annual_fee=\\$0 / \\$0').
+      • `＄`   (U+FF04 fullwidth) → renders fine but visibly wider glyph
+                with extra padding.
+      • `&#36;` → renders as a plain `$`, no artifact, no MathJax trigger.
+
+    HTML entity wins: Plotly decodes the entity AFTER MathJax sees the
+    text, so MathJax never sees a `$` to parse, but the reader sees one.
+    The escape is a no-op when no `$` is present, so it's safe to apply
+    to every label."""
+    s = "" if text is None else str(text)
+    return s.replace("$", "&#36;")
+
+
+def fig_to_base64(
+    fig: go.Figure, width: int = 960, height: int = 380,
+    *, name: str = "chart",
+) -> str | None:
+    """Render to PNG. Never raises — a chart failure must not break the report.
+
+    Runs `fig.to_image()` on a daemon thread with a hard timeout so a
+    kaleido / chromium deadlock can never freeze the pipeline. On 2026-06-17
+    a stuck kaleido tab silently hung a production report for 16 minutes
+    before the user ^C'd; this wrapper makes the worst case a single
+    placeholder chart, not a frozen run.
+
+    `name` is logged on success (debug) and on timeout (warning) so the
+    next failed run tells us which chart died.
+    """
+    result: dict = {"png": None, "err": None}
+
+    def _render() -> None:
+        try:
+            result["png"] = fig.to_image(
+                format="png", width=width, height=height, scale=2,
+            )
+        except Exception as e:                         # noqa: BLE001
+            result["err"] = e
+
+    t = threading.Thread(target=_render, daemon=True, name=f"chart-render:{name}")
+    t.start()
+    t.join(timeout=_CHART_RENDER_TIMEOUT)
+
+    if t.is_alive():
+        log.warning(
+            "chart render %r hung past %ds — abandoning so the pipeline can "
+            "continue. The rendered report will show a placeholder for this "
+            "chart.", name, _CHART_RENDER_TIMEOUT,
+        )
         return None
+    if result["err"] is not None:
+        log.warning("chart render %r failed: %s", name, result["err"])
+        return None
+    log.debug("chart render %r OK", name)
+    return base64.b64encode(result["png"]).decode("ascii")
 
 
 # ============================================================================
@@ -69,6 +134,8 @@ def combo_volume_rate(
     rate_label: str = "Overall NRR",
     title: str | None = None,
     top_n_values: int = 10,
+    *,
+    name: str = "combo",
 ) -> str | None:
     """Stacked bars (volume by dim_value, ordered by latest-month volume)
     + overlay line of overall NRR on the secondary y-axis.
@@ -110,7 +177,7 @@ def combo_volume_rate(
     for i, v in enumerate(legend_order):
         ys = [series.get(v, {}).get(m, 0) for m in months]
         fig.add_bar(
-            x=months, y=ys, name=str(v),
+            x=months, y=ys, name=_plotly_safe(v),
             marker_color=PALETTE[i % len(PALETTE)],
         )
 
@@ -141,7 +208,7 @@ def combo_volume_rate(
                     xanchor="right", x=1, font=dict(size=11)),
         margin=dict(l=64, r=72, t=48, b=48),
     )
-    return fig_to_base64(fig)
+    return fig_to_base64(fig, name=name)
 
 
 # ============================================================================
@@ -157,6 +224,7 @@ def overall_combo(facts: ReportFacts) -> str | None:
         dim_label="annual_fee",
         overall_trend=facts.overall_trend,
         title="Volume mix by product &amp; overall NRR",
+        name="overall_combo",
     )
 
 
@@ -167,6 +235,7 @@ def slice_combo(rows: list[KPIRow], dim: str, facts: ReportFacts) -> str | None:
         dim_label=dim,
         overall_trend=facts.overall_trend,
         title=f"Volume mix by {dim} &amp; overall NRR",
+        name=f"slice_{dim}",
     )
 
 
@@ -180,6 +249,7 @@ def big_mac_overall_combo(bm: BigMacAnalysis) -> str | None:
         overall_trend=bm.overall_trend,
         rate_label="Big Mac NRR",
         title=f"Big Mac — volume by {bm.drill_dim} &amp; cohort NRR",
+        name="big_mac_overall",
     )
 
 
@@ -201,7 +271,7 @@ def big_mac_drill_trend(bm: BigMacAnalysis) -> str | None:
         fig.add_scatter(
             x=[r.campaign_month for r in ser],
             y=[r.nrr for r in ser],
-            mode="lines+markers", name=str(v),
+            mode="lines+markers", name=_plotly_safe(v),
             line=dict(color=PALETTE[i % len(PALETTE)], width=2),
             marker=dict(size=6),
         )
@@ -214,7 +284,7 @@ def big_mac_drill_trend(bm: BigMacAnalysis) -> str | None:
                     xanchor="right", x=1, font=dict(size=11)),
         margin=dict(l=64, r=24, t=48, b=48),
     )
-    return fig_to_base64(fig)
+    return fig_to_base64(fig, name="big_mac_drill")
 
 
 # ============================================================================
@@ -223,18 +293,43 @@ def big_mac_drill_trend(bm: BigMacAnalysis) -> str | None:
 
 
 def top_combo_movers_chart(combos: TopCombinationAnalysis) -> str | None:
+    """MoM view of Section D top combination movers."""
+    return _combo_movers_chart_base(
+        gainers=combos.top_gainers, losers=combos.top_losers,
+        prior=combos.prior_month, latest=combos.latest_month,
+        period_label="MoM", name="top_combo_movers",
+    )
+
+
+def top_combo_movers_yoy_chart(combos: TopCombinationAnalysis) -> str | None:
+    """YoY view of Section D top combination movers. Returns None when no
+    YoY anchor is available (mart history < 12 months from latest)."""
+    if not combos.yoy_anchor_month:
+        return None
+    return _combo_movers_chart_base(
+        gainers=combos.top_gainers_yoy, losers=combos.top_losers_yoy,
+        prior=combos.yoy_anchor_month, latest=combos.latest_month,
+        period_label="YoY", name="top_combo_movers_yoy",
+    )
+
+
+def _combo_movers_chart_base(
+    *, gainers, losers, prior: str | None, latest: str, period_label: str,
+    name: str,
+) -> str | None:
     """Horizontal bar: gainers (green, right) and losers (red, left), each
     bar labeled with the combination's dim_values. Most extreme movers at
-    the top of each half."""
-    if not combos.top_gainers and not combos.top_losers:
+    the top of each half. Shared by the MoM and YoY variants — only the
+    title differs."""
+    if not gainers and not losers:
         return None
 
     # Stack losers on top (red), gainers below (green), so absolute biggest
     # appears furthest from the zero line — visually obvious.
     rows = []
-    for m in combos.top_losers:
+    for m in losers:
         rows.append((_combo_label(m), m.delta_bps, "loser"))
-    for m in reversed(combos.top_gainers):
+    for m in reversed(gainers):
         rows.append((_combo_label(m), m.delta_bps, "gainer"))
 
     labels = [r[0] for r in rows]
@@ -246,25 +341,35 @@ def top_combo_movers_chart(combos: TopCombinationAnalysis) -> str | None:
         x=deltas, y=labels, orientation="h",
         marker_color=colors,
         text=[f"{d:+.0f} bps" for d in deltas],
-        textposition="outside",
+        # `auto` lets Plotly slide the bps value INSIDE the bar when
+        # there's no room outside — keeps the longest negative bar's
+        # value from spilling left into the y-axis label area.
+        textposition="auto",
         textfont=dict(size=10),
+        cliponaxis=False,
     )
     fig.update_layout(
         title=dict(
-            text=f"Top combination NRR movers ({combos.prior_month} → {combos.latest_month})",
+            text=f"Top combination NRR movers — {period_label} ({prior} → {latest})",
             x=0.02, xanchor="left", font=dict(size=14, color="#0e2238"),
         ),
         xaxis=dict(title="Δ NRR (bps)", zeroline=True, zerolinecolor="#5a6573"),
         yaxis=dict(title=None, automargin=True),
         showlegend=False,
-        margin=dict(l=120, r=64, t=48, b=48),
+        # Wider left margin: longest label so far is ~46 chars
+        # ('vs_band=731-830 × Prospect_type=Retargeting'). 200 px gives
+        # ~12 chars-per-100px headroom and the y-axis `automargin=True`
+        # still expands further if a longer combo lands later.
+        margin=dict(l=200, r=64, t=48, b=48),
     )
-    return fig_to_base64(fig, height=max(280, 28 * len(rows) + 80))
+    return fig_to_base64(fig, height=max(280, 28 * len(rows) + 80), name=name)
 
 
 def _combo_label(m) -> str:
-    """Render dim_values into a compact 'dim=val × dim=val' label."""
-    parts = [f"{k}={v}" for k, v in m.dim_values.items()]
+    """Render dim_values into a compact 'dim=val × dim=val' label.
+    `$X / $Y` annual_fee values are MathJax-escaped via _plotly_safe so
+    Plotly doesn't strip them down to the inner '0/' fragment."""
+    parts = [f"{k}={_plotly_safe(v)}" for k, v in m.dim_values.items()]
     return " × ".join(parts)
 
 
@@ -300,7 +405,7 @@ def calibration_trend(points: Sequence[CalibrationPoint]) -> str | None:
                     xanchor="right", x=1, font=dict(size=11)),
         margin=dict(l=64, r=24, t=48, b=48),
     )
-    return fig_to_base64(fig)
+    return fig_to_base64(fig, name="calibration")
 
 
 # ---------------------------------------------------------------- helpers

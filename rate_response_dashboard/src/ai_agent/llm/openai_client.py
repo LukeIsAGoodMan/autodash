@@ -33,6 +33,7 @@ class OpenAIClient:
         api_key_env: str = "OPENAI_API_KEY",
         model: str = "gpt-4o",
         timeout_seconds: float = 30.0,
+        max_retries: int = 5,
     ) -> None:
         api_key = os.environ.get(api_key_env)
         if not api_key:
@@ -44,7 +45,14 @@ class OpenAIClient:
         # the openai SDK at import time (useful for stub-only setups).
         from openai import OpenAI
 
-        self._client = OpenAI(api_key=api_key, timeout=timeout_seconds)
+        # max_retries — SDK default is 2, which is not enough for our
+        # workload (TPM-bound bursts + transient network errors). 5
+        # retries with exponential backoff covers most real-world dips
+        # without making a hung connection block the pipeline forever.
+        # Each "Connection error" fallback we saw in production was a
+        # case the default 2 retries didn't survive.
+        self._client = OpenAI(api_key=api_key, timeout=timeout_seconds,
+                              max_retries=max_retries)
         self._model = model
 
     def generate_structured(
