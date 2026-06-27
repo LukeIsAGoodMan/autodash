@@ -508,9 +508,9 @@ def test_calibration_trend_respects_has_xpm():
 
 def test_analyst_blank_renderer_emits_form_fields_per_slot():
     """analyst-blank: every commentary slot must render as an HTML form
-    block with headline + body + chip inputs. The output must be wrapped
-    in a `<form id="analyst-form">` so all inputs share one scope, and
-    the footer must announce 'Analyst Edition'."""
+    block with a single Observation textarea. The output must be wrapped
+    in a `<form id="analyst-form">` so all textareas share one scope,
+    and the footer must announce 'Analyst Edition'."""
     from src.ai_agent.facts import ReportPackage
     facts = snapshot_builder.build(_rollup_df(), _maturity_full(), _cfg())
     mm = mom_yoy.compute(facts)
@@ -537,17 +537,23 @@ def test_analyst_blank_renderer_emits_form_fields_per_slot():
     assert html.count('<form id="analyst-form"') == 1
     assert html.count('</form>') == 1
 
-    # Each section_summary slot becomes an analyst-form block
+    # Each section_summary slot becomes a single Observation textarea
     for sid in ("section_a_summary", "section_b_summary",
                 "section_c_summary", "section_d_summary",
                 "section_e_summary", "section_f_summary"):
         assert f'data-slot="{sid}"' in html, f"{sid} not rendered as form"
-        assert f'name="{sid}-headline"' in html
-        assert f'name="{sid}-body"' in html
+        assert f'name="{sid}-observation"' in html, \
+            f"{sid} missing single observation textarea"
 
-    # Chart commentary slots ALSO get form fields (overall_combo, calibration, etc.)
+    # Chart commentary slots ALSO get one Observation textarea
     assert 'data-slot="overall_combo"' in html
+    assert 'name="overall_combo-observation"' in html
     assert 'data-slot="calibration"' in html
+
+    # The old prescriptive sub-fields must NOT render anymore
+    for suffix in ("-headline", "-body", "-movers", "-noise", "-paf", "-possible"):
+        assert f'name="section_a_summary{suffix}"' not in html, \
+            f"unexpected sub-field {suffix!r} survived simplification"
 
     # Watermark + footer flag the edition
     assert "Analyst Edition" in html

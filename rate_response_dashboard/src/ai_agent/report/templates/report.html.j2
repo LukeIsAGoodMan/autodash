@@ -102,40 +102,28 @@
     content: "AI commentary will appear here in Stage 2. Reserved.";
     font-style: italic; color: #aab2bd;
   }
-  /* ANALYST-BLANK: form fields rendered in place of LLM commentary.
-     `<input>` and `<textarea>` styled to look like an editable
-     extension of the existing commentary box so the visual rhythm
-     stays the same as the LLM version. */
-  .analyst-form { display: grid; gap: 8px; }
-  .analyst-form .analyst-row { display: grid; gap: 2px; }
+  /* ANALYST-BLANK: a single Observation textarea per slot, in place of
+     LLM commentary. Styled to fit the existing commentary box rhythm
+     so the report's visual structure stays identical to the LLM version. */
+  .analyst-form { display: grid; gap: 4px; }
   .analyst-form .analyst-label {
     font-size: 10.5px; font-weight: 700; letter-spacing: 0.4px;
     text-transform: uppercase; color: #8a95a3;
   }
-  .analyst-form .analyst-input,
   .analyst-form .analyst-textarea {
     width: 100%; box-sizing: border-box;
     border: 1px solid var(--line); border-radius: 4px;
-    padding: 6px 10px; font-size: 13px; line-height: 1.45;
+    padding: 8px 12px; font-size: 13px; line-height: 1.5;
     color: var(--ink); background: #ffffff;
     font-family: inherit;
+    min-height: 100px; resize: vertical;
   }
-  .analyst-form .analyst-input:focus,
   .analyst-form .analyst-textarea:focus {
     outline: none; border-color: var(--accent);
     box-shadow: 0 0 0 2px rgba(74, 123, 183, 0.18);
   }
-  .analyst-form .analyst-input::placeholder,
   .analyst-form .analyst-textarea::placeholder {
     color: #aab2bd; font-style: italic;
-  }
-  .analyst-form .analyst-headline { font-weight: 600; font-size: 13.5px; }
-  .analyst-form .analyst-textarea { min-height: 80px; resize: vertical; }
-  .analyst-form .analyst-inline-row {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
-  }
-  .analyst-form .analyst-hint {
-    font-size: 11px; color: var(--muted); margin-top: 2px;
   }
   .commentary .commentary-body strong {
     display: block; color: var(--ink); margin-bottom: 6px; font-size: 13.5px;
@@ -299,7 +287,7 @@
 </div>
 <div class="commentary">
   <div class="commentary-label">Commentary &middot; {{ name }}</div>
-  {{ analyst_form(name, headline_only=false) }}
+  {{ analyst_form(name) }}
 </div>
 {% endmacro %}
 
@@ -384,83 +372,27 @@
    regardless of pkg.commentary content (which is always empty here). #}
 {% macro section_summary(slot_id) %}
   <div class="section-summary">
-    {{ analyst_form(slot_id, headline_only=false) }}
+    {{ analyst_form(slot_id) }}
   </div>
 {% endmacro %}
 
-{# ANALYST-BLANK: form fields in place of LLM commentary. `name` is the
-   slot id (e.g. `section_a_summary` or `overall_combo`) — used as the
-   input element's `name` attribute so when the analyst opens the
-   rendered HTML in a browser, each slot is uniquely addressable.
+{# ANALYST-BLANK: one blank Observation textarea per slot. `slot_id` is
+   the per-section / per-chart name (e.g. `section_a_summary` or
+   `overall_combo`); used as the textarea's `name` so each slot is
+   uniquely addressable inside the wrapping `<form id="analyst-form">`.
 
-   The form is intentionally INSIDE a global `<form>` so all inputs
-   share one submission scope. We don't currently submit anywhere — the
-   analyst either prints the filled HTML, or copies the inputs into a
-   separate doc. The structure is form-ready for the day a downstream
-   export step lands. #}
-{% macro analyst_form(slot_id, headline_only=false) %}
+   Deliberately ONE field — no separate headline / movers / noise / paf /
+   possible inputs. Earlier version had 5 inputs per slot; user feedback
+   was that the structure was prescriptive and got in the way of writing
+   freely. Whatever the analyst wants to write (headline, prose, bullet
+   list of movers — anything) goes into a single Observation box. #}
+{% macro analyst_form(slot_id) %}
   <div class="analyst-form" data-slot="{{ slot_id }}">
-    <div class="analyst-row">
-      <label class="analyst-label" for="{{ slot_id }}-headline">Headline</label>
-      <input type="text"
-             class="analyst-input analyst-headline"
-             id="{{ slot_id }}-headline"
-             name="{{ slot_id }}-headline"
-             placeholder="One sentence, 6–15 words. What moved most?"
-             autocomplete="off" />
-    </div>
-
-    {% if not headline_only %}
-    <div class="analyst-row">
-      <label class="analyst-label" for="{{ slot_id }}-body">Body</label>
-      <textarea class="analyst-textarea"
-                id="{{ slot_id }}-body"
-                name="{{ slot_id }}-body"
-                placeholder="40–120 words. Cite specific numbers from the chart/table above. Demote noise explicitly."></textarea>
-    </div>
-
-    <div class="analyst-inline-row">
-      <div class="analyst-row">
-        <label class="analyst-label" for="{{ slot_id }}-movers">Material movers (focus)</label>
-        <input type="text"
-               class="analyst-input"
-               id="{{ slot_id }}-movers"
-               name="{{ slot_id }}-movers"
-               placeholder="comma-separated, ranked most → least material"
-               autocomplete="off" />
-      </div>
-      <div class="analyst-row">
-        <label class="analyst-label" for="{{ slot_id }}-noise">Noise (demote)</label>
-        <input type="text"
-               class="analyst-input"
-               id="{{ slot_id }}-noise"
-               name="{{ slot_id }}-noise"
-               placeholder="comma-separated, what looks big but is noise"
-               autocomplete="off" />
-      </div>
-    </div>
-
-    <div class="analyst-inline-row">
-      <div class="analyst-row">
-        <label class="analyst-label" for="{{ slot_id }}-paf">PAF citations</label>
-        <input type="text"
-               class="analyst-input"
-               id="{{ slot_id }}-paf"
-               name="{{ slot_id }}-paf"
-               placeholder="event_ids if you use causal language; comma-separated"
-               autocomplete="off" />
-      </div>
-      <div class="analyst-row">
-        <label class="analyst-label" for="{{ slot_id }}-possible">Possible reasons (hypotheses)</label>
-        <input type="text"
-               class="analyst-input"
-               id="{{ slot_id }}-possible"
-               name="{{ slot_id }}-possible"
-               placeholder="event_id: ±metric — short reasoning"
-               autocomplete="off" />
-      </div>
-    </div>
-    {% endif %}
+    <label class="analyst-label" for="{{ slot_id }}-observation">Observation</label>
+    <textarea class="analyst-textarea"
+              id="{{ slot_id }}-observation"
+              name="{{ slot_id }}-observation"
+              placeholder="Write your observation here — headline, prose, key movers, anything."></textarea>
   </div>
 {% endmacro %}
 
