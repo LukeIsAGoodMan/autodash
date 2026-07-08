@@ -71,7 +71,328 @@ files).
 
 ---
 
-## 3. How to run the report
+## 3. Architecture walkthrough — who calls whom
+
+This section is the "read this ONCE" tour. It shows how a click on a
+button or a dropdown change turns into pixels on the screen. Every path
+is short — the project is deliberately small.
+
+### 3.1 Two independent things live in this repo
+
+There are two products layered on the same mart. They don't share
+runtime code paths — they just share the data on disk:
+
+```
+                     data/mart/rate_response_rollup/          ← parquet mart (built by SAS → src/build_mart.py)
+                              │
+              ┌───────────────┴────────────────┐
+              │                                │
+      DASHBOARD (interactive)            REPORT (one-shot HTML)
+      dashboard/app.py                   src/ai_agent/orchestrator.py
+              │                                │
+      6 tabs (Executive, Pivot, ...)     10 sections (TL;DR ... Appendix)
+```
+
+- **Dashboard** is the day-to-day Dash app you serve from a browser.
+  Every panel is a callback that re-runs on filter changes.
+- **AI Report** is triggered from ONE tab of the dashboard ("AI Report")
+  but produces a **self-contained HTML file** the analyst types
+  observations into and emails around. Its call chain never touches
+  the other dashboard tabs.
+
+You will spend 95% of your time in one or the other — not both. If
+you're editing charts on the Pivot tab, you're in `dashboard/` and
+`src/metrics.py`. If you're editing the report structure, you're in
+`src/ai_agent/` and `src/ai_agent/report/`.
+
+### 3.2 Startup: what happens when you run the app
+
+```
+python -m dashboard.app
+      │
+      ▼
+dashboard/app.py::create_app(cfg)      cfg = src/utils.py::load_config()  (reads config/config.yaml)
+      │
+      ├── register_callbacks(app, cfg)      dashboard/callbacks.py     ← Executive, Pivot, Model, DQ, Export
+      ├── register_ai_callbacks(app, cfg)   dashboard/callbacks_ai.py  ← AI Report tab
+      └── app.layout = build_layout(cfg)    dashboard/layout.py        ← static tree of Div/Card/Tab
+```
+
+`build_layout` returns a big `html.Div(...)` tree. Every element that a
+callback later populates has an `id="..."` here — that's how callbacks
+find the box to write into.
+
+### 3.3 Dashboard: how a filter change lights up a panel
+
+Every dashboard panel follows the same 4-step choreography:
+
+```
+    (user)                     (Dash)                            (your code)
+1. Change a dropdown  ─►  Dash detects Input change  ─►  Runs @callback with the new value
+                                     │
+                                     ▼
+                            src/build_mart.read_mart()      ← reads parquet mart (lru_cached)
+                                     │
+                                     ▼
+                            src/metrics.filter_by(...)      ← apply the filter values
+                                     │
+                                     ▼
+                            src/metrics.aggregate_by(...)   ← ONLY place that does sum/sum rates
+                                     │
+                                     ▼
+                            build a table / Plotly figure   ← in the callback
+                                     │
+                                     ▼
+                            return (rows, columns, figure)  ← Dash writes to the id'd containers
+```
+
+**The load-bearing rule** is on line 5: rates ALWAYS come from
+`sum(numerator) / sum(denominator)`. Never average a rate column. That
+rule lives in `src/metrics.py` — every dashboard callback and every
+report analysis module goes through `aggregate_by` because of this.
+
+### 3.4 Pivot View specifically — end-to-end
+
+The Pivot View is the tab a user opens most. It lets them pick a row
+dim (annual_fee, vs_band, ...), a metric (NRR, board rate, response
+rate, expected_rr_trm, ...), a suppression threshold, a color mode,
+and 10 filters, and it produces a table + a combo chart.
+
+Files involved:
+
+```
+dashboard/layout.py::tab_pivot()          ← declares the tab (dropdowns, table, chart)
+dashboard/callbacks.py::_pivot_update     ← the @callback wired to every pivot-* Input
+src/build_mart.py::read_mart              ← parquet loader (cached)
+src/metrics.py::aggregate_by, filter_by   ← the rate math + filter apply
+```
+
+Step-by-step when the user changes any pivot input (row dim, metric,
+suppress, filter, ...):
+
+1. **`tab_pivot()`** (in `dashboard/layout.py`) placed these ids on the page:
+   `pivot-row-dim`, `pivot-metric`, `pivot-suppress`, `pivot-format`,
+   `pivot-color-mode`, `pivot-f-months`, `pivot-f-month-from`,
+   `pivot-f-month-to`, `pivot-f-vs`, `pivot-f-scorecard`,
+   `pivot-f-prospect`, `pivot-f-rm`, `pivot-f-trm`, `pivot-f-fee`,
+   `pivot-f-mailed`.
+   Every one is an `Input` on the `_pivot_update` callback.
+
+2. **Dash detects the change** and calls
+   **`dashboard/callbacks.py::_pivot_update(row_dim, metric, suppress,
+   fmt, color_mode, months, m_from, m_to, vs, sc, prosp, rm, trm, fee,
+   mailed)`**.
+
+3. The callback:
+   - Loads the mart with `read_mart(cfg["paths"]["mart_dir"])` (lru-
+     cached — first call takes ~1s, subsequent calls are instant).
+   - Applies each filter via `metrics.filter_by(df, ...)` — a small
+     helper that just runs `df.filter(pl.col(...))` for each non-empty
+     filter argument.
+   - Aggregates by the chosen row dim with `metrics.aggregate_by(df,
+     group_dims=[row_dim, "campaign_month"])`. This is the ONLY place
+     rates get computed. Adds an "Overall" row (aggregated across all
+     values of `row_dim`) so the reader sees per-value AND total.
+   - Pivots into wide form and formats each cell per `fmt` and
+     `color_mode` (produces `style_data_conditional` for
+     `dash_table.DataTable`).
+   - Builds a Plotly `Figure` for the combo chart on the same data:
+     stacked-bar volume by `row_dim` × line for `metric`. Bars use
+     `dashboard.plotly_template.OMNI_PALETTE`.
+   - Returns `(data, columns, style_data_conditional, figure,
+     range_label)`. Dash writes them into `pivot-table` and
+     `pivot-combo-chart`.
+
+**Where to change what:**
+- New pivot metric → add to `PCT_METRICS` / `RATIO_METRICS` sets at
+  the top of `dashboard/callbacks.py` so formatting picks it up; add
+  a `dcc.Dropdown` option in `tab_pivot()`.
+- New pivot filter → add another `dcc.Input` / `dcc.Dropdown` in
+  `tab_pivot()` with `id="pivot-f-<name>"`, add another `Input` to
+  `_pivot_update`, add another `filter_by` call in the body.
+- Combo chart looks off → the figure is built inline near the end of
+  `_pivot_update`; no external chart module for the dashboard side.
+
+### 3.5 AI Report: click "Generate" → HTML in the iframe
+
+This is the harder chain and the one you'll edit most for the analyst
+edition. Skim it, then trace it once with `grep` when you're doing
+real work.
+
+```
+(user clicks "Generate report")
+              │
+              ▼
+dashboard/callbacks_ai.py::_generate_or_force            ← @callback with Input=ai-generate-btn.n_clicks
+              │
+              │   target_month = value of ai-month-select
+              ▼
+src/ai_agent/orchestrator.py::build_report_package(cfg, target_month)
+              │
+              ├─► src/build_mart.py::read_mart                 ← parquet mart
+              ├─► src/ingest_decile.py::read_decile_port_mart  ← portfolio decile mart (may be None)
+              ├─► src/ingest_decile.py::read_decile_sc_mart    ← reserved
+              ├─► snapshot_builder.load_maturity(cfg)          ← reads the maturity JSON
+              │
+              ▼
+snapshot_builder.build(rollup_df, maturity, cfg)               ← the ONLY module in ai_agent/ that reads the mart
+              │
+              ▼
+        ReportFacts  (dataclass: overall_trend, product_trend, segment_trend, ...)
+              │
+              ├─► mom_yoy.compute(facts)               → MoMYoYAnalysis (overall_mom, overall_yoy, product_yoy, biggest_movers)
+              ├─► mix_analysis.compute(facts)          → MixAnalysis (top_shifts, by_dim)
+              ├─► slice_trends.compute(facts, ...)     → SliceTrendBundle (per-dim monthly rows)
+              ├─► big_mac.compute(facts, big_mac_cfg)  → BigMacAnalysis (cohort trend, drill, biggest drop/gain)
+              ├─► combinations.compute(rollup_df, cfg) → TopCombinationAnalysis (MoM + YoY top gainers/losers)
+              ├─► model_catch.compute(facts, mm)       → ModelCatchAnalysis (per-mover verdicts by model)
+              └─► model_compare.compute(rollup_df,
+                              decile_port, facts)      → ModelComparison (headline rank-order + calibration trend)
+              │
+              ▼
+orchestrator._build_charts(...)                                ← builds ONE base64 PNG per chart key
+              │   uses src/ai_agent/report/chart_builder.py    ← 6 fixed + N slice charts
+              ▼
+        pkg = ReportPackage(facts, mom_yoy, mix, slice_trends, big_mac,
+                            combinations, model_catch, model,
+                            config_snapshot, charts, commentary={}, ...)
+              │
+              ▼
+   (LLM stage — SKIPPED on this branch because llm.enabled=false)
+              │
+              ▼
+action_items.extract(pkg)   → ordered list of ActionItem (contradicts / fallbacks / calibration gaps / etc.)
+tldr.extract(pkg)           → 3-bullet exec summary
+              │
+              ▼
+src/ai_agent/report/renderer.py::render_html(pkg)
+              │
+              │   pulls sections=SECTIONS and models=MODELS from the registries
+              │
+              ▼
+Jinja2 renders src/ai_agent/report/templates/report.html.j2
+              │
+              │   The main template body is a loop:
+              │       {% for sec in sections %}
+              │           {% include sec.template %}     ← per-section file: sections/section_a.html.j2, etc.
+              │       {% endfor %}
+              │
+              │   Per-section templates call the shared macros defined
+              │   in the main template:
+              │       {{ audit_banner('A') }}   ← empty on this branch (LLM off)
+              │       {{ section_summary(...)}} ← renders the analyst Observation <textarea>
+              │       {{ chart('overall_combo') }} ← <img src=data:image/png;base64,...>
+              │
+              ▼
+        HTML string (~2 MB with charts inlined as base64)
+              │
+              ▼
+dashboard/callbacks_ai.py writes it into <iframe srcDoc=...>
++ also saves a copy to reports/<timestamp>/report.html
+```
+
+**When something is wrong on the report side, ask "which layer?":**
+
+| Symptom | Which layer | File to open |
+|---|---|---|
+| KPI number is wrong | Analysis layer | The `compute()` in the matching analysis module (mom_yoy, mix_analysis, big_mac, etc.) |
+| Rate math is wrong across the whole app | Metrics layer | `src/metrics.py::aggregate_by` — the ONE rate-computation rule |
+| Chart looks off / doesn't render | Chart layer | `src/ai_agent/report/chart_builder.py` — one function per chart |
+| Wrong text / missing block | Template layer | `src/ai_agent/report/templates/sections/<sec>.html.j2` |
+| A section shouldn't be there | Registry | `src/ai_agent/report/sections.py` (SECTIONS list) |
+| A model column is missing | Registry | `src/ai_agent/models.py` (MODELS list) + KPIRow fields |
+| Follow-up items are wrong | Extractor | `src/ai_agent/action_items.py` |
+| Exec bullet is wrong | Extractor | `src/ai_agent/tldr.py` |
+
+### 3.6 Per-module purpose (30-second read each)
+
+**Data plumbing (mart → in-memory):**
+
+| File | Job |
+|---|---|
+| `src/build_mart.py` | Read/write the partitioned parquet mart. `read_mart()` returns a Polars DataFrame; `list_partition_months()` enumerates available months. |
+| `src/ingest_decile.py` | Read the portfolio + scorecard decile marts (used by `model_compare`). Returns `None` when the mart doesn't exist for a month. |
+| `src/ingest_rollups.py` | Ingest raw SAS-side rollups → parquet partitions. Only used by the offline ingest job, not at dashboard runtime. |
+| `src/metrics.py` | The rate math. `aggregate_by(df, group_dims)` — the ONE place that computes rates. `filter_by(df, ...)` — applies Dash's filter dropdowns. |
+| `src/sas_runner.py` | Optional bridge to run SAS macros from Python (used by the offline ingest job on Windows). Not exercised at dashboard runtime. |
+| `src/utils.py` | `load_config()` reads `config/config.yaml`. `setup_logging()`. |
+| `src/validation.py` | Called after `ingest_rollups` writes a temp parquet — decides atomic-swap vs delete. Never runs at dashboard/report runtime. |
+
+**Analysis modules (ReportFacts → derived facts):**
+
+| File | Job |
+|---|---|
+| `src/ai_agent/snapshot_builder.py` | ONLY module in `ai_agent/` that reads the mart. Outputs `ReportFacts` (overall trend, product trend, per-dim segment trend, Big Mac cohort trend). Every downstream analysis module operates on this. |
+| `src/ai_agent/facts.py` | Every dataclass in the report system (`ReportFacts`, `KPIRow`, `Movement`, `MixShiftRow`, `BigMacAnalysis`, `ComboMovement`, `TopCombinationAnalysis`, `ModelCatchRow`, `ModelCatchAnalysis`, `CalibrationPoint`, `ModelScore`, `ModelComparison`, `ReportPackage`). No logic — just the data shapes. |
+| `src/ai_agent/mom_yoy.py` | Computes MoM + YoY deltas for overall + per-product + biggest per-segment movers. Consumed by TL;DR, Section A, and `model_catch`. |
+| `src/ai_agent/mix_analysis.py` | Volume-share shifts per dim over MoM. Consumed by Section B mix table. |
+| `src/ai_agent/slice_trends.py` | Per-dim monthly KPI slices, trimmed to `chart_lookback_months`. Consumed by Section B slice charts. |
+| `src/ai_agent/big_mac.py` | Big Mac cohort drill-down (untouched baseline). Consumed by Section C. |
+| `src/ai_agent/combinations.py` | Top 2-way combination movers (MoM + YoY). Consumed by Section D. |
+| `src/ai_agent/model_catch.py` | For each big MoM mover, does each registered model's expected NRR track the actual? Consumed by Section E. Iterates `models.MODELS`. |
+| `src/ai_agent/model_compare.py` | Headline rank-order + per-model calibration trend from the decile mart. Consumed by Section F. Iterates `models.MODELS`. |
+| `src/ai_agent/models.py` | **Prediction-model registry.** Everyone above who touches model-specific fields iterates over `MODELS` here. |
+
+**Post-analysis / narrative (report-side only):**
+
+| File | Job |
+|---|---|
+| `src/ai_agent/action_items.py` | Deterministic follow-up list. Reads `pkg.commentary` + `pkg.facts` + `pkg.model.calibration_trend` and produces `ActionItem` entries. |
+| `src/ai_agent/tldr.py` | 3-bullet exec summary. Reads `pkg.mom_yoy`, `pkg.mix.top_shifts`, `pkg.combinations`, `pkg.action_items`. |
+| `src/ai_agent/commentary_cleanup.py` | Post-write cleanup of LLM commentary (causal-phrase rewrite, `$X/$Y` → `$X / $Y`, mart-vocab linter, dim-pair completeness). Runs when LLM is enabled; **no-op on this branch** because `pkg.commentary` is empty. |
+| `src/ai_agent/orchestrator.py` | The top-level `build_report_package(cfg, target_month)` function that calls every module above in order. |
+
+**Rendering:**
+
+| File | Job |
+|---|---|
+| `src/ai_agent/report/chart_builder.py` | One function per chart. Each returns a base64-encoded PNG string. Wrapped in a 30s per-chart timeout so a stuck Kaleido browser can't hang the pipeline. |
+| `src/ai_agent/report/renderer.py` | Turns `ReportPackage` → HTML string. Loads the Jinja env, passes `pkg` + `sections=SECTIONS` + `models=MODELS` into the template context. Also registers filters (`pct`, `bps`, `intk`, `ratio`, `direction_class`, `maturity_class`). |
+| `src/ai_agent/report/sections.py` | **Section registry.** Order here = render order on the page. |
+| `src/ai_agent/report/templates/report.html.j2` | Main template shell: `<head>` (CSS), macros (`chart`, `section_summary`, `audit_banner`, `analyst_form`), header, `{% for sec in sections %}` loop, footer. |
+| `src/ai_agent/report/templates/sections/*.html.j2` | Per-section body. Each owns its own `<section>` wrapper, `<h2>`, and calls the shared macros. |
+| `src/ai_agent/report/cache.py` | Content-hash + config-hash keyed HTML cache. Skip the pipeline if inputs haven't changed. |
+
+**Dashboard-side (`dashboard/`):**
+
+| File | Job |
+|---|---|
+| `dashboard/app.py` | `create_app(cfg)` — wires layout + all callbacks, returns the Dash instance. |
+| `dashboard/layout.py` | `build_layout(cfg)` — the entire static HTML tree. Every id referenced in a callback is defined here. `tab_pivot()`, `tab_ai_report()`, etc. |
+| `dashboard/tab_ai_report.py` | The AI Report tab's layout (extracted because it's independent of the other tabs). |
+| `dashboard/callbacks.py` | Every callback for Executive / Pivot / Model / DQ / Export tabs. Reads the mart via `read_mart` and aggregates via `metrics.aggregate_by`. |
+| `dashboard/callbacks_ai.py` | Callbacks for the AI Report tab. On Generate click, calls `orchestrator.build_report_package` then `renderer.render_html`, writes the string into the iframe, saves a copy to `reports/<timestamp>/`. |
+| `dashboard/plotly_template.py` | `omni_light` Plotly template + palette. Registered as default at import time. |
+| `dashboard/assets/*.css` | Dashboard-side CSS. Reference from HTML class names. (The AI Report is self-contained HTML so it has its own inline CSS in `report.html.j2`.) |
+
+**LLM code (dead on this branch — kept green in case anyone re-enables):**
+
+| File | Job |
+|---|---|
+| `src/ai_agent/llm/*` | OpenAI/Gemini clients, prompt builders, structured-output schemas, commentary writer, auditor. Never invoked when `llm.enabled=false`. |
+| `src/ai_agent/paf/*` | PAF PDF reader + extractor + matcher + cache. Never invoked when `paf.enabled=false` (which follows from `llm.enabled=false`). |
+
+### 3.7 How to trace an issue quickly
+
+For every "why does X happen" question, the answer is one of:
+
+1. **`grep -rn "something related to X" src/` and `dashboard/`** — the
+   code is 4.5K LOC. Grep finds it in ~1 second.
+2. **`python -m pytest tests/test_ai_agent.py -k <keyword> -v`** —
+   isolate a test that's near the code path.
+3. **Read the module docstring at the top of the file** — every module
+   has a 5-line "what this does" block.
+4. **Follow the type through the dataclasses in `src/ai_agent/facts.py`**
+   — every field has a comment; the shape tells you what the module
+   produces.
+
+If you get stuck, `git log --oneline agent` on the sibling branch has
+the full LLM-on history with detailed commit messages that often
+explain the "why" of a design decision.
+
+---
+
+## 4. How to run the report
 
 The report is produced when the dashboard's **AI Report** tab kicks it
 off (`dashboard/callbacks_ai.py` → `orchestrator.build_report_package`
@@ -95,7 +416,7 @@ editable; charts render as embedded PNGs.
 
 ---
 
-## 4. **How to add a section (block) to the report**
+## 5. **How to add a section (block) to the report**
 
 Say you want a new section **G. Mailing efficiency**.
 
@@ -201,7 +522,7 @@ on the page.
 
 ---
 
-## 5. **How to add a new prediction model (XPM07, MLM, ...)**
+## 6. **How to add a new prediction model (XPM07, MLM, ...)**
 
 The registry pattern lets you add a model by editing exactly **2 files**:
 
@@ -287,7 +608,7 @@ month >= '2026-01'` on the ModelDef.
 
 ---
 
-## 6. Config snapshot (`config/config.yaml`)
+## 7. Config snapshot (`config/config.yaml`)
 
 The important knobs a non-technical maintainer might want to tweak:
 
@@ -303,7 +624,7 @@ The important knobs a non-technical maintainer might want to tweak:
 
 ---
 
-## 7. Committing your changes
+## 8. Committing your changes
 
 Standard workflow:
 
@@ -335,7 +656,7 @@ If tests fail after your change:
 
 ---
 
-## 8. Where to find things when you're stuck
+## 9. Where to find things when you're stuck
 
 - **All test names**: `python -m pytest tests/test_ai_agent.py --collect-only`
 - **What a helper does**: search the code — `grep -rn 'def <helper_name>' src/`
@@ -350,7 +671,7 @@ If tests fail after your change:
 
 ---
 
-## 9. Contact points
+## 10. Contact points
 
 - Original architecture / LLM branch: see `git log --oneline agent`.
 - Frozen "known-good LLM state": `git show llm-stable-v1`.
