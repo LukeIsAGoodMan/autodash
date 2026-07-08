@@ -1,0 +1,42 @@
+{# C. Big Mac cohort drill-down #}
+<section>
+  <h2>C. Big Mac cohort drill-down</h2>
+  {{ audit_banner('C') }}
+  {{ section_summary('section_c_summary') }}
+  {% if pkg.big_mac.cohort_empty %}
+    <p class="na">Big Mac cohort had no rows after applying the configured filter.
+    Check <code>ai_agent.big_mac</code> in config.yaml.</p>
+  {% else %}
+    <p style="color: var(--muted); font-size: 12.5px;">
+      Filter: {{ pkg.big_mac.filter_summary | tojson }} —
+      the cleanest "untouched baseline" cohort for true response-rate change.
+    </p>
+
+    <h3>Cohort mix &amp; NRR</h3>
+    {{ chart('big_mac_overall') }}
+
+    <h3>Per-{{ pkg.big_mac.drill_dim }} NRR — which slice moved most</h3>
+    {{ chart('big_mac_drill') }}
+
+    <div class="twocol">
+      <div>
+        <h3>Biggest drop (MoM)</h3>
+        {% if pkg.big_mac.biggest_drop %}
+          {% set d = pkg.big_mac.biggest_drop %}
+          <p><strong>{{ d.dim_value }}</strong>:
+            NRR {{ d.prior_value | pct }} → {{ d.current_value | pct }}
+            <span class="chip dir-down">{{ d.delta_bps | bps }}</span></p>
+        {% else %}<p class="na">No qualifying drop.</p>{% endif %}
+      </div>
+      <div>
+        <h3>Biggest gain (MoM)</h3>
+        {% if pkg.big_mac.biggest_gain %}
+          {% set g = pkg.big_mac.biggest_gain %}
+          <p><strong>{{ g.dim_value }}</strong>:
+            NRR {{ g.prior_value | pct }} → {{ g.current_value | pct }}
+            <span class="chip dir-up">{{ g.delta_bps | bps }}</span></p>
+        {% else %}<p class="na">No qualifying gain.</p>{% endif %}
+      </div>
+    </div>
+  {% endif %}
+</section>

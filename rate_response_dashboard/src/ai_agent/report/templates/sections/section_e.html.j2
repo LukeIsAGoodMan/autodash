@@ -1,0 +1,54 @@
+{# E. Model catch — for each big mover, does each registered prediction
+   model's expected_rr move with it?
+
+   Iterates `models` (passed by renderer.py from `src/ai_agent/models.py`)
+   for verdict counts AND per-row table columns, so adding a new prediction
+   model is a registry-only change. #}
+<section>
+  <h2>E. Can the model catch the change?</h2>
+  {{ audit_banner('E') }}
+  {{ section_summary('section_e_summary') }}
+  <p style="color: var(--muted); font-size: 12.5px;">
+    For each top NRR mover above, did the expected_rr move with it? A model
+    missing material movement is a calibration drift signal.
+  </p>
+  {% if pkg.model_catch.rows %}
+    <p>
+      {% for m in models %}
+        {% set summary = pkg.model_catch.summaries.get(m.name, {}) %}
+        {{ m.name }} verdicts:
+        <span class="chip v-match">match {{ summary.get('match', 0) }}</span>
+        <span class="chip v-partial">partial {{ summary.get('partial', 0) }}</span>
+        <span class="chip v-miss">miss {{ summary.get('miss', 0) }}</span>
+        <span class="chip v-na">n/a {{ summary.get('n/a', 0) }}</span>
+        {% if not loop.last %}&nbsp;&middot;&nbsp;{% endif %}
+      {% endfor %}
+    </p>
+    <table>
+      <thead><tr>
+        <th>Dim</th><th>Value</th>
+        <th>Actual Δ</th>
+        {% for m in models %}
+          <th>{{ m.name }} expected Δ</th><th>{{ m.name }}</th>
+        {% endfor %}
+      </tr></thead>
+      <tbody>
+      {% for r in pkg.model_catch.rows %}
+      <tr>
+        <td>{{ r.dim }}</td>
+        <td>{{ r.dim_value | dash_if_none }}</td>
+        <td>{{ r.actual_delta_bps | bps }}</td>
+        {% for m in models %}
+          {% set ed = r.expected_delta_bps_by_model.get(m.name) %}
+          {% set verdict = r.verdicts.get(m.name, 'n/a') %}
+          <td>{{ ed | bps if ed is not none else '—' }}</td>
+          <td><span class="chip v-{{ verdict | replace('/', '-') }}">{{ verdict }}</span></td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="na">No qualifying movers to score.</p>
+  {% endif %}
+</section>

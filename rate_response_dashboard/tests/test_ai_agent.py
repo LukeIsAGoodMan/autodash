@@ -449,17 +449,24 @@ def test_combinations_empty_when_single_month():
 
 
 def test_model_catch_summary_buckets_each_row():
+    """After the MODELS-registry refactor, model_catch surfaces per-model
+    verdicts via `summaries` (dict keyed by model name) and per-row
+    `verdicts`. Each registered model gets a full verdict-count bucket."""
+    from src.ai_agent.models import MODELS
     facts = snapshot_builder.build(_rollup_df(), _maturity_full(), _cfg())
     mm = mom_yoy.compute(facts)
     mc = model_catch.compute(facts, mm)
     if not mc.rows:
         pytest.skip("no material movers in fixture")
-    # Sum of bucket counts equals number of rows analysed.
-    assert sum(mc.trm_summary.values()) == len(mc.rows)
-    assert sum(mc.xpm_summary.values()) == len(mc.rows)
+    # Every registered model has a summary bucket that sums to row count.
+    for m in MODELS:
+        assert m.name in mc.summaries, f"summaries missing {m.name}"
+        assert sum(mc.summaries[m.name].values()) == len(mc.rows)
+    valid_verdicts = {"match", "partial", "miss", "n/a"}
     for r in mc.rows:
-        assert r.trm_verdict in {"match", "partial", "miss", "n/a"}
-        assert r.xpm_verdict in {"match", "partial", "miss", "n/a"}
+        for m in MODELS:
+            assert m.name in r.verdicts
+            assert r.verdicts[m.name] in valid_verdicts
 
 
 # ============================================================================
@@ -504,6 +511,37 @@ def test_calibration_trend_respects_has_xpm():
 # ============================================================================
 # renderer end-to-end
 # ============================================================================
+
+
+def test_models_registry_well_formed():
+    """The MODELS registry is the single source of truth — sanity-check
+    it has at least the production TRM + XPM, each with the fields the
+    rest of the code reads (color, KPIRow field names, mart cols)."""
+    from src.ai_agent.models import MODELS, get_model, model_names
+    names = model_names()
+    assert "TRM" in names and "XPM" in names, names
+    for m in MODELS:
+        # Names must be uppercase ASCII so they're safe as dict keys + CSS.
+        assert m.name == m.name.upper() and m.name.isascii(), m.name
+        # Chart color must look like a hex string.
+        assert m.chart_color.startswith("#") and len(m.chart_color) == 7
+        # KPIRow field names follow the lowercase convention.
+        assert m.expected_rr_field.startswith("expected_rr_")
+        assert m.ae_field.startswith("ae_")
+    # Lookup helper round-trips.
+    assert get_model("TRM").name == "TRM"
+    assert get_model("DOES_NOT_EXIST") is None
+
+
+def test_sections_registry_files_resolve():
+    """Every Section in the registry points at a real template file."""
+    from pathlib import Path
+    from src.ai_agent.report.sections import SECTIONS
+    base = (Path(__file__).resolve().parent.parent
+            / "src" / "ai_agent" / "report" / "templates")
+    for sec in SECTIONS:
+        path = base / sec.template
+        assert path.exists(), f"sections.{sec.id} → missing {path}"
 
 
 def test_analyst_blank_renderer_emits_form_fields_per_slot():

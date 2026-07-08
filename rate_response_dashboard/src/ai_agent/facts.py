@@ -190,11 +190,15 @@ class BigMacAnalysis:
 @dataclass(frozen=True)
 class ModelCatchRow:
     """For one observed mover (e.g. a vs_band that dropped 12 bps), how did
-    the two models' expected NRR predict it?
+    each registered prediction model's expected NRR predict it?
 
     A model "caught" the change if its expected_rr moved in the same
     direction and within roughly the same magnitude. A model "missed" if
     expected was flat (or moved opposite) while actual moved materially.
+
+    `expected_delta_bps_by_model` and `verdicts` are keyed by the name from
+    `models.MODELS` (e.g. 'TRM', 'XPM'). Adding a new prediction model only
+    requires editing the MODELS registry — no fields here change shape.
     """
     dim: str
     dim_value: str | None
@@ -203,23 +207,23 @@ class ModelCatchRow:
     prior_month: str
 
     actual_delta_bps: float | None
-    trm_expected_delta_bps: float | None
-    xpm_expected_delta_bps: float | None
-
-    # Verdict per model. "match" = same direction and within 2x magnitude;
+    # Per-model dicts. Keys match `models.MODELS` ModelDef.name.
+    expected_delta_bps_by_model: dict[str, float | None] = field(default_factory=dict)
+    # Verdict per model. "match" = same direction and within ~2x magnitude;
     # "partial" = same direction but off magnitude; "miss" = wrong direction
     # or model was flat (<1bp) when actual was material; "n/a" = expected
     # missing for that month.
-    trm_verdict: Literal["match", "partial", "miss", "n/a"]
-    xpm_verdict: Literal["match", "partial", "miss", "n/a"]
+    verdicts: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
 class ModelCatchAnalysis:
+    """Section E facts. `summaries` is a dict keyed by registered model name
+    (`models.MODELS`); each value is the verdict-count breakdown
+    `{'match': n, 'partial': n, 'miss': n, 'n/a': n}` for that model.
+    Adding a new prediction model is a registry-only change."""
     rows: list[ModelCatchRow] = field(default_factory=list)
-    # Summary count by verdict for each model, for narrative.
-    trm_summary: dict[str, int] = field(default_factory=dict)
-    xpm_summary: dict[str, int] = field(default_factory=dict)
+    summaries: dict[str, dict[str, int]] = field(default_factory=dict)
 
 
 # ============================================================================
@@ -275,8 +279,12 @@ class TopCombinationAnalysis:
 
 @dataclass(frozen=True)
 class ModelScore:
-    """Headline rank-order metrics for one model on one month/scope."""
-    model: Literal["TRM", "XPM"]
+    """Headline rank-order metrics for one model on one month/scope.
+
+    `model` is the registered name from `models.MODELS` — kept as a free
+    `str` (not `Literal[...]`) so adding a new model only requires editing
+    the registry, not this dataclass."""
+    model: str
     campaign_month: str
     scope: str                       # human-readable: 'Portfolio' or 'Scorecard=12'
     ks: float | None
@@ -290,7 +298,10 @@ class ModelScore:
 
 @dataclass(frozen=True)
 class CalibrationPoint:
-    model: Literal["TRM", "XPM"]
+    """One A/E point per (model, month). `model` is a registered name
+    from `models.MODELS`; kept as `str` so the registry can grow without
+    editing this dataclass."""
+    model: str
     campaign_month: str
     ae_ratio: float | None
     available: bool

@@ -379,25 +379,33 @@ def _combo_label(m) -> str:
 
 
 def calibration_trend(points: Sequence[CalibrationPoint]) -> str | None:
+    """Multi-line A/E calibration chart, one line per registered model.
+
+    Iterates `models.MODELS` for the legend / color list so adding a new
+    prediction model (e.g. MLM, XPM07) doesn't require touching this
+    function — just append the ModelDef in `src/ai_agent/models.py`."""
     if not points:
         return None
+    from .. import models as _models
+
     months = sorted({p.campaign_month for p in points})
     fig = go.Figure()
-    for model, color in (("TRM", "#1a4d8c"), ("XPM", "#b3434a")):
+    for m_def in _models.MODELS:
         ys = []
         for m in months:
-            pt = next((p for p in points if p.campaign_month == m and p.model == model), None)
+            pt = next((p for p in points if p.campaign_month == m and p.model == m_def.name), None)
             ys.append(pt.ae_ratio if (pt and pt.available) else None)
         fig.add_scatter(
             x=months, y=ys,
-            mode="lines+markers", name=f"{model} A/E",
-            line=dict(color=color, width=2),
+            mode="lines+markers", name=f"{m_def.name} A/E",
+            line=dict(color=m_def.chart_color, width=2),
             marker=dict(size=6),
             connectgaps=False,
         )
     fig.add_hline(y=1.0, line=dict(color=MUTED, width=1, dash="dash"))
+    title_models = " vs ".join(m.name for m in _models.MODELS)
     fig.update_layout(
-        title=dict(text="A/E calibration — TRM vs XPM",
+        title=dict(text=f"A/E calibration — {title_models}",
                    x=0.02, xanchor="left", font=dict(size=14, color="#0e2238")),
         yaxis=dict(title="A/E ratio"),
         xaxis=dict(title=None),

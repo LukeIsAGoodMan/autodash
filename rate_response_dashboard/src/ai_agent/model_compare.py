@@ -118,28 +118,36 @@ def _calibration_trend(
     maturity: dict[str, MaturityInfo],
     months: list[str],
 ) -> list[CalibrationPoint]:
-    """One CalibrationPoint per (model, month). XPM points where the month's
-    has_xpm flag is False are emitted as available=False."""
+    """One CalibrationPoint per (model, month). Iterates `models.MODELS`
+    so adding a new prediction model = no edits here. Each model that
+    sets `is_always_available=False` is consulted against the maturity
+    flag `has_<name lowercased>` before reading the mart column."""
+    from . import models as _models
+
     by_month = metrics.aggregate_by(rollup_df, group_dims=["campaign_month"])
     by_month_dict = {r["campaign_month"]: r for r in by_month.iter_rows(named=True)}
 
     out: list[CalibrationPoint] = []
     for cm in months:
         row = by_month_dict.get(cm) or {}
-        ae_trm = row.get("actual_vs_expected_trm")
-        out.append(CalibrationPoint(
-            model="TRM",
-            campaign_month=cm,
-            ae_ratio=float(ae_trm) if ae_trm is not None else None,
-            available=ae_trm is not None,
-        ))
         info = maturity.get(cm)
-        has_xpm = bool(info and info.has_xpm)
-        ae_xpm = row.get("actual_vs_expected_xpm") if has_xpm else None
-        out.append(CalibrationPoint(
-            model="XPM",
-            campaign_month=cm,
-            ae_ratio=float(ae_xpm) if ae_xpm is not None else None,
-            available=ae_xpm is not None,
-        ))
+        for m_def in _models.MODELS:
+            if m_def.mart_ae_col is None:
+                continue              # model has no calibration line
+            mart_value = row.get(m_def.mart_ae_col)
+            # Availability gate: when the model isn't always-available,
+            # consult the maturity flag `has_<name lower>`. Missing flag
+            # falls back to "available" (assume the data is there until
+            # the maturity row says otherwise).
+            if not m_def.is_always_available:
+                flag_attr = f"has_{m_def.name.lower()}"
+                flag_ok = bool(info and getattr(info, flag_attr, True))
+                if not flag_ok:
+                    mart_value = None
+            out.append(CalibrationPoint(
+                model=m_def.name,
+                campaign_month=cm,
+                ae_ratio=float(mart_value) if mart_value is not None else None,
+                available=mart_value is not None,
+            ))
     return out

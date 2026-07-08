@@ -1,0 +1,24 @@
+{# Action Items — deterministic checklist of follow-ups, sourced from
+   commentary contradictions, fallback slots, calibration gaps, etc.
+   See src/ai_agent/action_items.py. Hidden entirely when there are
+   no items. #}
+{% if pkg.action_items %}
+<section class="action-items-block">
+  <h2>Action items — {{ pkg.action_items|length }} follow-up{{ '' if pkg.action_items|length == 1 else 's' }}</h2>
+  <p style="color: var(--muted); font-size: 12.5px; margin-top: -6px;">
+    Auto-extracted from this report — deterministic, no LLM. Each item
+    maps back to a specific slot or fact so it's reproducible across runs.
+  </p>
+  <ol>
+    {% for a in pkg.action_items %}
+    <li class="pri-{{ a.priority }}">
+      <span class="ai-meta ai-pri-{{ a.priority }}">{{ a.priority }}</span>
+      <span class="ai-meta ai-cat">{{ a.category }}</span>
+      <span class="ai-title">{{ a.title }}</span>
+      <span class="ai-source">{{ a.source }}</span>
+      <div class="ai-detail">{{ a.detail }}</div>
+    </li>
+    {% endfor %}
+  </ol>
+</section>
+{% endif %}

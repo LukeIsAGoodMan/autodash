@@ -1,0 +1,22 @@
+{# Executive TL;DR — three-bullet digest for the 10-second skim.
+   Pure deterministic (see src/ai_agent/tldr.py); hidden when there's
+   no data to summarize. #}
+{% if pkg.tldr %}
+<section class="tldr-block">
+  <h2>Executive summary — 10-second read</h2>
+  <ul>
+    <li class="tldr-{{ pkg.tldr.headline_class }}">
+      <span class="tldr-label">What happened</span>
+      {{ pkg.tldr.headline }}
+    </li>
+    <li class="tldr-{{ pkg.tldr.mover_class }}">
+      <span class="tldr-label">Top mover</span>
+      {{ pkg.tldr.mover }}
+    </li>
+    <li class="tldr-{{ pkg.tldr.concern_class }}">
+      <span class="tldr-label">Follow-up</span>
+      {{ pkg.tldr.concern }}
+    </li>
+  </ul>
+</section>
+{% endif %}

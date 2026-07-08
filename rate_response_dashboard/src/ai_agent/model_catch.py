@@ -35,6 +35,11 @@ _MATCH_MAGNITUDE_TOL = 0.5
 
 
 def compute(facts: ReportFacts, mm: MoMYoYAnalysis) -> ModelCatchAnalysis:
+    """For each big mover, compare its actual delta to every registered
+    prediction model's expected delta. Iterates `models.MODELS` so
+    adding a model = registry change only."""
+    from . import models as _models
+
     if not mm.biggest_movers or not facts.segment_trend:
         return ModelCatchAnalysis()
 
@@ -58,8 +63,14 @@ def compute(facts: ReportFacts, mm: MoMYoYAnalysis) -> ModelCatchAnalysis:
         )
         if cur_row is None or prv_row is None:
             continue
-        trm_delta = _delta_bps(cur_row.expected_rr_trm, prv_row.expected_rr_trm)
-        xpm_delta = _delta_bps(cur_row.expected_rr_xpm, prv_row.expected_rr_xpm)
+        expected_by_model: dict[str, float | None] = {}
+        verdicts: dict[str, str] = {}
+        for m_def in _models.MODELS:
+            cur_expected = getattr(cur_row, m_def.expected_rr_field, None)
+            prv_expected = getattr(prv_row, m_def.expected_rr_field, None)
+            delta = _delta_bps(cur_expected, prv_expected)
+            expected_by_model[m_def.name] = delta
+            verdicts[m_def.name] = _verdict(mover.delta_bps, delta)
         rows.append(ModelCatchRow(
             dim=mover.dim,
             dim_value=mover.dim_value,
@@ -67,18 +78,15 @@ def compute(facts: ReportFacts, mm: MoMYoYAnalysis) -> ModelCatchAnalysis:
             current_month=mover.current_month,
             prior_month=mover.prior_month,
             actual_delta_bps=mover.delta_bps,
-            trm_expected_delta_bps=trm_delta,
-            xpm_expected_delta_bps=xpm_delta,
-            trm_verdict=_verdict(mover.delta_bps, trm_delta),
-            xpm_verdict=_verdict(mover.delta_bps, xpm_delta),
+            expected_delta_bps_by_model=expected_by_model,
+            verdicts=verdicts,
         ))
 
-    trm_summary: dict[str, int] = {}
-    xpm_summary: dict[str, int] = {}
+    summaries: dict[str, dict[str, int]] = {m.name: {} for m in _models.MODELS}
     for r in rows:
-        trm_summary[r.trm_verdict] = trm_summary.get(r.trm_verdict, 0) + 1
-        xpm_summary[r.xpm_verdict] = xpm_summary.get(r.xpm_verdict, 0) + 1
-    return ModelCatchAnalysis(rows=rows, trm_summary=trm_summary, xpm_summary=xpm_summary)
+        for model_name, verdict in r.verdicts.items():
+            summaries[model_name][verdict] = summaries[model_name].get(verdict, 0) + 1
+    return ModelCatchAnalysis(rows=rows, summaries=summaries)
 
 
 def _delta_bps(cur: float | None, prv: float | None) -> float | None:

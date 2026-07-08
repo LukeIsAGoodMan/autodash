@@ -14,6 +14,8 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from ..facts import ReportPackage
+from .. import models as _models
+from . import sections as _sections
 
 
 _TEMPLATE_DIR = Path(__file__).parent / "templates"
@@ -21,9 +23,18 @@ _TEMPLATE_NAME = "report.html.j2"
 
 
 def render_html(pkg: ReportPackage) -> str:
+    """Render the full HTML report. `pkg.commentary` carries any LLM-
+    produced commentary (empty on the analyst-blank branch); `sections`
+    and `models` come from the registries in `report/sections.py` and
+    `models.py` so the template loops over THOSE instead of hardcoding
+    each section or each prediction model."""
     env = _env()
     tmpl = env.get_template(_TEMPLATE_NAME)
-    return tmpl.render(pkg=pkg)
+    return tmpl.render(
+        pkg=pkg,
+        sections=_sections.SECTIONS,
+        models=_models.MODELS,
+    )
 
 
 def _env() -> Environment:

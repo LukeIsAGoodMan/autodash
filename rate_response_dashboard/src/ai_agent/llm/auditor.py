@@ -1005,9 +1005,11 @@ def _headline_facts(pkg: ReportPackage) -> dict:
         },
         "top_combo_gainers": [asdict(c) for c in (pkg.combinations.top_gainers or [])][:3],
         "top_combo_losers":  [asdict(c) for c in (pkg.combinations.top_losers or [])][:3],
+        # Post-registry refactor: read from `summaries` dict keyed by
+        # model name (see `models.MODELS`).
         "model_catch_summary": {
-            "trm": pkg.model_catch.trm_summary,
-            "xpm": pkg.model_catch.xpm_summary,
+            name.lower(): summary
+            for name, summary in (pkg.model_catch.summaries or {}).items()
         },
     }
 

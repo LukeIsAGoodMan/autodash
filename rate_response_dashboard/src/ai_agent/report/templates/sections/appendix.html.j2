@@ -1,0 +1,33 @@
+{# Appendix — months-in-scope listing, PAF events lookup table, and the
+   raw config snapshot for traceability. #}
+<section>
+  <h2>Appendix</h2>
+  <p><strong>{{ pkg.facts.months_in_scope | length }} months in scope:</strong>
+     {{ pkg.facts.months_in_scope | join(", ") }}</p>
+
+  {# PAF event lookup table — every PAFEvent loaded for the report
+     month, with an anchor id matching the citation chips above. #}
+  {% if pkg.paf_events %}
+  <h3>PAF events ({{ pkg.paf_events | length }})</h3>
+  <table style="font-size: 12.5px;">
+    <thead><tr>
+      <th>Event ID</th><th>Type</th><th>Direction</th><th>Description</th>
+    </tr></thead>
+    <tbody>
+    {% for ev in pkg.paf_events %}
+      <tr id="paf-{{ ev.event_id }}">
+        <td style="font-family: monospace; font-size: 11.5px;">{{ ev.event_id }}</td>
+        <td>{{ ev.event_type }}</td>
+        <td>{{ ev.expected_direction }}</td>
+        <td>{{ ev.description }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  <details>
+    <summary>Config snapshot</summary>
+    <pre style="font-size:11.5px;color:var(--muted);overflow:auto">{{ pkg.config_snapshot | tojson(indent=2) }}</pre>
+  </details>
+</section>

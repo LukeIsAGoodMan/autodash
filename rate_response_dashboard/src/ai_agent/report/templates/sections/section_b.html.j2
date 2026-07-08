@@ -1,0 +1,38 @@
+{# B. Slice analyses — mix & overall NRR by dimension #}
+<section>
+  <h2>B. Slice analyses — mix &amp; overall NRR by dimension</h2>
+  {{ audit_banner('B') }}
+  {{ section_summary('section_b_summary') }}
+  <p style="color: var(--muted); font-size: 12.5px;">
+    Stacked bars = volume by each value of the dimension (showing population
+    mix). Red line = overall NRR (same on every chart). Pattern matches the
+    Pivot tab combo so analyst muscle memory carries over.
+  </p>
+
+  {% if pkg.mix.top_shifts %}
+  <h3>Top {{ pkg.mix.top_shifts | length }} biggest share shifts (MoM, all dims)</h3>
+  <table>
+    <thead><tr>
+      <th>Dim</th><th>Value</th><th>Latest share</th><th>Prior share</th>
+      <th>Δ (pp)</th><th>Direction</th>
+    </tr></thead>
+    <tbody>
+    {% for s in pkg.mix.top_shifts %}
+    <tr>
+      <td>{{ s.dim }}</td>
+      <td>{{ s.dim_value | dash_if_none }}</td>
+      <td>{{ s.current_share | pct(1) }}</td>
+      <td>{{ s.prior_share | pct(1) }}</td>
+      <td>{{ "%+.2f" | format(s.delta_share_pp) if s.delta_share_pp is not none else "—" }}</td>
+      <td><span class="chip {{ s.direction | direction_class }}">{{ s.direction }}</span></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  {% for dim in pkg.slice_trends.by_dim.keys() %}
+    <h3>By {{ dim }}</h3>
+    {{ chart("slice_" ~ dim) }}
+  {% endfor %}
+</section>

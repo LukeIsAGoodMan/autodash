@@ -145,16 +145,19 @@ def _from_fallbacks(pkg: ReportPackage) -> list[ActionItem]:
 
 
 def _from_calibration_gaps(pkg: ReportPackage) -> list[ActionItem]:
-    """Section F: latest-month XPM (or TRM) not available → SAS rebuild op."""
+    """Section F: any registered model unavailable for the latest month
+    → SAS rebuild op item. Iterates `models.MODELS` so adding a new
+    prediction model is automatically picked up by this check."""
     out: list[ActionItem] = []
     cal = getattr(getattr(pkg, "model", None), "calibration_trend", None) or []
     latest = getattr(pkg.model, "latest_month", None) if getattr(pkg, "model", None) else None
     if not (cal and latest):
         return out
-    for model_name in ("TRM", "XPM"):
+    from . import models as _models
+    for m_def in _models.MODELS:
         latest_row = next(
             (c for c in cal
-             if c.campaign_month == latest and c.model == model_name),
+             if c.campaign_month == latest and c.model == m_def.name),
             None,
         )
         if latest_row is None or getattr(latest_row, "available", True):
@@ -162,10 +165,10 @@ def _from_calibration_gaps(pkg: ReportPackage) -> list[ActionItem]:
         out.append(ActionItem(
             priority="medium",
             category="ops",
-            title=f"{model_name} decile mart missing for {latest}",
+            title=f"{m_def.name} decile mart missing for {latest}",
             detail=(
-                f"Section F cannot compute {model_name} A/E for {latest}. "
-                f"Trigger SAS rebuild of the {model_name.lower()}_decile "
+                f"Section F cannot compute {m_def.name} A/E for {latest}. "
+                f"Trigger SAS rebuild of the {m_def.name.lower()}_decile "
                 f"partition for this month."
             ),
             source="model.calibration",

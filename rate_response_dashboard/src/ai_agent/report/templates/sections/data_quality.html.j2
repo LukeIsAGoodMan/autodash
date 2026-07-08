@@ -1,0 +1,31 @@
+{# Data quality & maturity. Always renders — even partial-data months get a
+   chip so the reader knows what they're looking at. #}
+{% set latest_mat = pkg.facts.maturity.get(pkg.facts.latest_month) %}
+<section>
+  <h2>Data quality &amp; maturity</h2>
+  <p>
+    Latest month <strong>{{ pkg.facts.latest_month }}</strong> maturity:
+    {% if latest_mat %}
+      <span class="chip {{ latest_mat.status | maturity_class }}">{{ latest_mat.status }}</span>
+      &middot; XPM data:
+      {% if latest_mat.has_xpm %}
+        <span class="chip mat-full">available</span>
+      {% else %}
+        <span class="chip mat-partial">unavailable</span>
+      {% endif %}
+    {% else %}
+      <span class="chip mat-unknown">unknown</span>
+    {% endif %}
+  </p>
+  {% set immature = [] %}
+  {% for cm, info in pkg.facts.maturity.items() %}
+    {% if info.status != 'full' %}{% set _ = immature.append(cm) %}{% endif %}
+  {% endfor %}
+  {% if immature %}
+  <div class="note">
+    <strong>{{ immature | length }}</strong> month(s) not yet fully matured —
+    response window still open. Treat NRR / board rate for these months as
+    preliminary, not final: {{ immature | join(", ") }}.
+  </div>
+  {% endif %}
+</section>

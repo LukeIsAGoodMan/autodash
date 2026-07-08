@@ -1,0 +1,63 @@
+{# A. Headline KPIs & overall trend #}
+{% set overall_latest = pkg.facts.overall_trend
+     | selectattr('campaign_month', 'equalto', pkg.facts.latest_month)
+     | list | first %}
+{% set latest_mat = pkg.facts.maturity.get(pkg.facts.latest_month) %}
+<section>
+  <h2>A. Headline KPIs &amp; overall trend</h2>
+  {{ audit_banner('A') }}
+  {{ section_summary('section_a_summary') }}
+  {% if overall_latest %}
+  <div class="kpi-grid">
+    <div class="kpi"><div class="k-label">Mail volume</div>
+      <div class="k-value">{{ overall_latest.volume | intk }}</div></div>
+    <div class="kpi"><div class="k-label">Responders</div>
+      <div class="k-value">{{ overall_latest.responders | intk }}</div></div>
+    <div class="kpi"><div class="k-label">Boards</div>
+      <div class="k-value">{{ overall_latest.boards | intk }}</div></div>
+    <div class="kpi"><div class="k-label">Net response rate</div>
+      <div class="k-value">{{ overall_latest.nrr | pct }}</div></div>
+    <div class="kpi"><div class="k-label">Board rate</div>
+      <div class="k-value">{{ overall_latest.board_rate | pct }}</div></div>
+    <div class="kpi"><div class="k-label">A/E (TRM)</div>
+      <div class="k-value">{{ overall_latest.ae_trm | ratio }}</div></div>
+    <div class="kpi"><div class="k-label">A/E (XPM)</div>
+      <div class="k-value">
+        {% if latest_mat and not latest_mat.has_xpm %}<span class="na">—</span>
+        {% else %}{{ overall_latest.ae_xpm | ratio }}{% endif %}
+      </div></div>
+  </div>
+  {% else %}
+  <p class="na">No data for latest month.</p>
+  {% endif %}
+
+  {{ chart('overall_combo') }}
+
+  {% macro mov_table(movs, label) %}
+    <h3>{{ label }}</h3>
+    {% if movs %}
+    <table>
+      <thead><tr>
+        <th>Metric</th><th>Current</th><th>Prior</th><th>Δ</th><th>Direction</th>
+      </tr></thead>
+      <tbody>
+      {% for m in movs %}
+      <tr>
+        <td>{{ m.metric }}</td>
+        <td>{% if m.metric in ['nrr', 'board_rate'] %}{{ m.current_value | pct }}{% else %}{{ m.current_value | intk }}{% endif %}</td>
+        <td>{% if m.metric in ['nrr', 'board_rate'] %}{{ m.prior_value | pct }}{% else %}{{ m.prior_value | intk }}{% endif %}</td>
+        <td>{% if m.metric in ['nrr', 'board_rate'] %}{{ m.delta_bps | bps }}{% else %}{{ m.delta_pct | pct_change }}{% endif %}</td>
+        <td><span class="chip {{ m.direction | direction_class }}">{{ m.direction }}</span></td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="na">No prior-month or YoY anchor available.</p>
+    {% endif %}
+  {% endmacro %}
+  <div class="twocol">
+    <div>{{ mov_table(pkg.mom_yoy.overall_mom, "Month over Month") }}</div>
+    <div>{{ mov_table(pkg.mom_yoy.overall_yoy, "Year over Year") }}</div>
+  </div>
+</section>

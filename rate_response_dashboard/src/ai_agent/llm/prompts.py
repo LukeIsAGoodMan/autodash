@@ -747,8 +747,14 @@ def section_e(pkg: ReportPackage, prior_slots: dict | None = None) -> tuple[str,
         "section_id": "E",
         "topic": "Did the TRM/XPM expected NRR catch the observed movers?",
         "latest_month": pkg.facts.latest_month,
-        "trm_summary": pkg.model_catch.trm_summary,
-        "xpm_summary": pkg.model_catch.xpm_summary,
+        # Post-registry refactor: model_catch surfaces verdict counts via
+        # `summaries` (dict keyed by model name from `models.MODELS`).
+        # Legacy `trm_summary` / `xpm_summary` shortcuts are derived here
+        # so the prompt payload keeps its old key names for now — LLM
+        # prompt shape isn't touched by the analyst-blank refactor.
+        "trm_summary": pkg.model_catch.summaries.get("TRM", {}),
+        "xpm_summary": pkg.model_catch.summaries.get("XPM", {}),
+        "model_summaries": pkg.model_catch.summaries,
         "rows": [asdict(r) for r in pkg.model_catch.rows],
         "paf_events_in_window": _paf_events_view(pkg),
         "slots_to_populate": slot_ids,

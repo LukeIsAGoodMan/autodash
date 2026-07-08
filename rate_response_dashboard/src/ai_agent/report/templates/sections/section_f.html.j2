@@ -1,0 +1,44 @@
+{# F. Model choice — calibration trend (line per registered model) +
+   headline rank-order table.
+
+   The calibration chart auto-includes every entry in `models.MODELS`;
+   adding a new model is a registry-only change. #}
+<section>
+  <h2>F. Model choice — A/E calibration &amp; rank-order</h2>
+  {{ audit_banner('F') }}
+  {{ section_summary('section_f_summary') }}
+  <h3>A/E calibration trend</h3>
+  {{ chart('calibration') }}
+
+  <h3>Headline rank-order ({{ pkg.model.latest_month }})</h3>
+  <table>
+    <thead><tr>
+      <th>Model</th><th>Scope</th><th>KS</th><th>AUC</th>
+      <th>Gini</th><th>Top-decile lift</th><th>Misrank rows</th>
+    </tr></thead>
+    <tbody>
+    {% for s in pkg.model.headline %}
+    <tr>
+      <td>{{ s.model }}</td>
+      <td>{{ s.scope }}</td>
+      {% if s.available %}
+        <td>{{ "%.3f" | format(s.ks) if s.ks is not none else "—" }}</td>
+        <td>{{ "%.3f" | format(s.auc) if s.auc is not none else "—" }}</td>
+        <td>{{ "%.3f" | format(s.gini) if s.gini is not none else "—" }}</td>
+        <td>{{ s.top_decile_lift | ratio }}</td>
+        <td>{{ s.misrank_count if s.misrank_count is not none else "—" }}</td>
+      {% else %}
+        <td colspan="5" class="na">{{ s.note }}</td>
+      {% endif %}
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+
+  {% if pkg.model.swap_estimate is none %}
+  <div class="note">
+    Strategic swap estimate (replace TRM10 with XPM07 under same volume/board target)
+    reserved for a future iteration — needs an XPM-binned decile mart.
+  </div>
+  {% endif %}
+</section>

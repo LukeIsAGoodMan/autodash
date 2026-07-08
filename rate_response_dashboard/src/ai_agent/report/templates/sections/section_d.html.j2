@@ -1,0 +1,119 @@
+{# D. Top combination movers (MoM + YoY) #}
+<section>
+  <h2>D. Top combination movers</h2>
+  {{ audit_banner('D') }}
+  {{ section_summary('section_d_summary') }}
+  {% if pkg.combinations.prior_month is none %}
+    <div class="placeholder">
+      Combination analysis needs at least two months of data.
+    </div>
+  {% else %}
+    <p style="color: var(--muted); font-size: 12.5px;">
+      2-way combinations (dim_A × dim_B) ranked by absolute MoM NRR change.
+      Cells with volume &lt; {{ pkg.combinations.min_volume }} in either month
+      are dropped to filter noise. Pairs evaluated:
+      {{ pkg.combinations.pairs_evaluated | join("; ") }}.
+    </p>
+
+    {{ chart('top_combo_movers') }}
+
+    <div class="twocol">
+      <div>
+        <h3>Top gainers (NRR up)</h3>
+        {% if pkg.combinations.top_gainers %}
+        <table>
+          <thead><tr><th>Combination</th><th>Vol</th><th>NRR prv</th>
+                     <th>NRR cur</th><th>Δ</th></tr></thead>
+          <tbody>
+          {% for m in pkg.combinations.top_gainers %}
+          <tr>
+            <td>{% for k, v in m.dim_values.items() %}{{ k }}={{ v }}{% if not loop.last %} &times; {% endif %}{% endfor %}</td>
+            <td>{{ m.current_volume | intk }}</td>
+            <td>{{ m.prior_nrr | pct }}</td>
+            <td>{{ m.current_nrr | pct }}</td>
+            <td><span class="chip dir-up">{{ m.delta_bps | bps }}</span></td>
+          </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        {% else %}<p class="na">No qualifying gainers.</p>{% endif %}
+      </div>
+      <div>
+        <h3>Top losers (NRR down)</h3>
+        {% if pkg.combinations.top_losers %}
+        <table>
+          <thead><tr><th>Combination</th><th>Vol</th><th>NRR prv</th>
+                     <th>NRR cur</th><th>Δ</th></tr></thead>
+          <tbody>
+          {% for m in pkg.combinations.top_losers %}
+          <tr>
+            <td>{% for k, v in m.dim_values.items() %}{{ k }}={{ v }}{% if not loop.last %} &times; {% endif %}{% endfor %}</td>
+            <td>{{ m.current_volume | intk }}</td>
+            <td>{{ m.prior_nrr | pct }}</td>
+            <td>{{ m.current_nrr | pct }}</td>
+            <td><span class="chip dir-down">{{ m.delta_bps | bps }}</span></td>
+          </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        {% else %}<p class="na">No qualifying losers.</p>{% endif %}
+      </div>
+    </div>
+
+    {# ----- YoY companion: same shape, anchored on latest minus 12 months ----- #}
+    {% if pkg.combinations.yoy_anchor_month %}
+      <h3 style="margin-top: 28px;">YoY view ({{ pkg.combinations.yoy_anchor_month }} → {{ pkg.combinations.latest_month }})</h3>
+      <p style="color: var(--muted); font-size: 12.5px;">
+        Same 2-way combinations ranked by absolute YoY NRR change. YoY filters out
+        single-month MoM noise: a cell that moved hard MoM but is flat YoY is a
+        transient; one that moved both MoM and YoY in the same direction is a
+        trend.
+      </p>
+
+      {{ chart('top_combo_movers_yoy') }}
+
+      <div class="twocol">
+        <div>
+          <h3>Top gainers — YoY</h3>
+          {% if pkg.combinations.top_gainers_yoy %}
+          <table>
+            <thead><tr><th>Combination</th><th>Vol</th><th>NRR YoY anchor</th>
+                       <th>NRR cur</th><th>Δ</th></tr></thead>
+            <tbody>
+            {% for m in pkg.combinations.top_gainers_yoy %}
+            <tr>
+              <td>{% for k, v in m.dim_values.items() %}{{ k }}={{ v }}{% if not loop.last %} &times; {% endif %}{% endfor %}</td>
+              <td>{{ m.current_volume | intk }}</td>
+              <td>{{ m.prior_nrr | pct }}</td>
+              <td>{{ m.current_nrr | pct }}</td>
+              <td><span class="chip dir-up">{{ m.delta_bps | bps }}</span></td>
+            </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+          {% else %}<p class="na">No qualifying YoY gainers.</p>{% endif %}
+        </div>
+        <div>
+          <h3>Top losers — YoY</h3>
+          {% if pkg.combinations.top_losers_yoy %}
+          <table>
+            <thead><tr><th>Combination</th><th>Vol</th><th>NRR YoY anchor</th>
+                       <th>NRR cur</th><th>Δ</th></tr></thead>
+            <tbody>
+            {% for m in pkg.combinations.top_losers_yoy %}
+            <tr>
+              <td>{% for k, v in m.dim_values.items() %}{{ k }}={{ v }}{% if not loop.last %} &times; {% endif %}{% endfor %}</td>
+              <td>{{ m.current_volume | intk }}</td>
+              <td>{{ m.prior_nrr | pct }}</td>
+              <td>{{ m.current_nrr | pct }}</td>
+              <td><span class="chip dir-down">{{ m.delta_bps | bps }}</span></td>
+            </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+          {% else %}<p class="na">No qualifying YoY losers.</p>{% endif %}
+        </div>
+      </div>
+    {% endif %}
+  {% endif %}
+</section>
